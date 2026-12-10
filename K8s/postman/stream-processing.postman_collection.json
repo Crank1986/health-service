@@ -1,0 +1,767 @@
+{
+  "info": {
+    "_postman_id": "4b9fc918-5844-427e-b205-10bcb3005535",
+    "name": "OTUS ДЗ №8 - Stream Processing",
+    "description": "Сквозная проверка Event Collaboration. Запускайте всю коллекцию одной итерацией. Каждый прогон создаёт нового пользователя и два заказа. Суммы в копейках.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://arch.homework",
+      "type": "string"
+    }
+  ],
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Формат логов Newman повторяет формат коллекции ДЗ №7.",
+          "function displayBody(text) {",
+          "    if (!text) {",
+          "        return \"(пусто)\";",
+          "    }",
+          "    try {",
+          "        return JSON.stringify(JSON.parse(text), function (key, value) {",
+          "            if ([\"password\", \"password_hash\", \"access_token\", \"authorization\"].includes(key.toLowerCase())) {",
+          "                return \"<hidden>\";",
+          "            }",
+          "            return value;",
+          "        }, 2);",
+          "    } catch (error) {",
+          "        // На ошибках приложение и Ingress могут вернуть обычный текст.",
+          "        const secrets = [\"userPassword\", \"accessToken\"].map(function (key) {",
+          "            return pm.collectionVariables.get(key);",
+          "        }).filter(Boolean);",
+          "        return secrets.reduce(function (body, secret) {",
+          "            return body.split(secret).join(\"<hidden>\");",
+          "        }, text);",
+          "    }",
+          "}",
+          "",
+          "const url = pm.variables.replaceIn(pm.request.url.toString());",
+          "const body = pm.request.body && pm.request.body.raw",
+          "    ? pm.variables.replaceIn(pm.request.body.raw)",
+          "    : \"\";",
+          "",
+          "console.log(\"REQUEST:\", pm.request.method, url);",
+          "console.log(\"REQUEST BODY:\", displayBody(body));",
+          "console.log(\"RESPONSE STATUS:\", pm.response.code);",
+          "console.log(\"RESPONSE BODY:\", displayBody(pm.response.text()));"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "01 - Регистрация пользователя",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const runId = pm.variables.replaceIn(\"{{$guid}}\");",
+              "pm.collectionVariables.set(\"userEmail\", \"otus-hw8-\" + runId + \"@example.com\");",
+              "pm.collectionVariables.set(\"userPassword\", \"Password-\" + pm.variables.replaceIn(\"{{$guid}}\"));",
+              "",
+              "// Начинаем прогон с новым пользователем и сбрасываем результаты прошлого прогона.",
+              "[\"userId\", \"accessToken\", \"paidOrderId\", \"rejectedOrderId\", \"pollDeadline\"].forEach(function (key) {",
+              "    pm.collectionVariables.unset(key);",
+              "});"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Регистрация возвращает 201 и данные нового пользователя\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(201);",
+              "        const user = pm.response.json();",
+              "        pm.expect(Number.isInteger(user.id), \"ID должен быть целым числом\").to.eql(true);",
+              "        pm.expect(user.id, \"ID должен быть положительным\").to.be.above(0);",
+              "        pm.expect(user.name, \"Имя\").to.eql(\"OTUS HW8\");",
+              "        pm.expect(user.email, \"Email\").to.eql(pm.collectionVariables.get(\"userEmail\"));",
+              "        pm.expect(user).to.not.have.property(\"password\");",
+              "        pm.expect(user).to.not.have.property(\"password_hash\");",
+              "        pm.collectionVariables.set(\"userId\", user.id);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"OTUS HW8\",\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/users/register",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "users",
+            "register"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "02 - Вход",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Вход возвращает 200 и JWT\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const credentials = pm.response.json();",
+              "        pm.expect(credentials.token_type, \"Схема авторизации\").to.eql(\"Bearer\");",
+              "        pm.expect(typeof credentials.access_token, \"Тип JWT\").to.eql(\"string\");",
+              "        pm.expect(credentials.access_token.split(\".\").length, \"JWT состоит из трёх частей\").to.eql(3);",
+              "        pm.collectionVariables.set(\"accessToken\", credentials.access_token);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/users/login",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "users",
+            "login"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "03 - Ожидание нового счёта",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Счёт пользователя доступен с нулевым балансом или ещё создаётся\", function () {",
+              "    try {",
+              "        const account = pm.response.json();",
+              "        if (pm.response.code === 404 && account.code === \"account_not_found\") {",
+              "            const now = Date.now();",
+              "            const deadline = Number(pm.collectionVariables.get(\"pollDeadline\")) || now + 12000;",
+              "            pm.expect(now, \"Истёк срок ожидания результата\").to.be.below(deadline);",
+              "            pm.collectionVariables.set(\"pollDeadline\", deadline);",
+              "            pm.execution.setNextRequest(pm.info.requestId);",
+              "            return;",
+              "        }",
+              "        pm.collectionVariables.unset(\"pollDeadline\");",
+              "        pm.response.to.have.status(200);",
+              "        pm.expect(account.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(account.balance, \"Новый счёт\").to.eql(0);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "04 - Пополнение счёта",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Пополнение увеличивает баланс до 100000 копеек\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const account = pm.response.json();",
+              "        pm.expect(account.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(account.balance, \"Баланс в копейках\").to.eql(100000);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amount\": 100000\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}/deposits",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}",
+            "deposits"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "05 - Создание заказа на 30000",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Заказ на 30000 копеек принят со статусом pending\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(201);",
+              "        const order = pm.response.json();",
+              "        pm.expect(Number.isInteger(order.id), \"ID должен быть целым числом\").to.eql(true);",
+              "        pm.expect(order.id, \"ID должен быть положительным\").to.be.above(0);",
+              "        pm.expect(order.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(order.price, \"Цена\").to.eql(30000);",
+              "        pm.expect(order.status, \"Начальный статус\").to.eql(\"pending\");",
+              "        pm.collectionVariables.set(\"paidOrderId\", order.id);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"price\": 30000\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "06 - Ожидание оплаты первого заказа",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Первый заказ оплачен или ещё обрабатывается\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const order = pm.response.json();",
+              "        pm.expect(order.id, \"ID заказа\").to.eql(Number(pm.collectionVariables.get(\"paidOrderId\")));",
+              "        pm.expect(order.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(order.price, \"Цена\").to.eql(30000);",
+              "        if (order.status === \"pending\") {",
+              "            const now = Date.now();",
+              "            const deadline = Number(pm.collectionVariables.get(\"pollDeadline\")) || now + 12000;",
+              "            pm.expect(now, \"Истёк срок ожидания результата\").to.be.below(deadline);",
+              "            pm.collectionVariables.set(\"pollDeadline\", deadline);",
+              "            pm.execution.setNextRequest(pm.info.requestId);",
+              "            return;",
+              "        }",
+              "        pm.collectionVariables.unset(\"pollDeadline\");",
+              "        pm.expect(order.status, \"Итоговый статус\").to.eql(\"paid\");",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/orders/{{paidOrderId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders",
+            "{{paidOrderId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "07 - Баланс после успешной оплаты",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"После списания остались 70000 копеек\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const account = pm.response.json();",
+              "        pm.expect(account.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(account.balance, \"Баланс в копейках\").to.eql(70000);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "08 - Ожидание уведомления об оплате",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Письмо об оплате сохранено для нужного заказа и получателя или ещё готовится\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const orderId = Number(pm.collectionVariables.get(\"paidOrderId\"));",
+              "        const result = pm.response.json();",
+              "        pm.expect(result.items, \"Список уведомлений\").to.be.an(\"array\");",
+              "        const items = result.items.filter(function (item) {",
+              "            return item.order_id === orderId;",
+              "        });",
+              "        if (items.length === 0) {",
+              "            const now = Date.now();",
+              "            const deadline = Number(pm.collectionVariables.get(\"pollDeadline\")) || now + 12000;",
+              "            pm.expect(now, \"Истёк срок ожидания результата\").to.be.below(deadline);",
+              "            pm.collectionVariables.set(\"pollDeadline\", deadline);",
+              "            pm.execution.setNextRequest(pm.info.requestId);",
+              "            return;",
+              "        }",
+              "        pm.collectionVariables.unset(\"pollDeadline\");",
+              "        pm.expect(items, \"Одно уведомление на заказ\").to.have.lengthOf(1);",
+              "        const item = items[0];",
+              "        pm.expect(item.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(item.email, \"Получатель\").to.eql(pm.collectionVariables.get(\"userEmail\"));",
+              "        pm.expect(item.subject, \"Тема\").to.eql(\"Заказ оплачен\");",
+              "        pm.expect(item.body, \"Номер заказа в письме\").to.include(\"№\" + orderId);",
+              "        pm.expect(item.body, \"Результат оплаты в письме\").to.include(\"Списано 30000 коп.\");",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "09 - Создание заказа на 90000",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Заказ на 90000 копеек принят со статусом pending\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(201);",
+              "        const order = pm.response.json();",
+              "        pm.expect(Number.isInteger(order.id), \"ID должен быть целым числом\").to.eql(true);",
+              "        pm.expect(order.id, \"ID должен быть положительным\").to.be.above(0);",
+              "        pm.expect(order.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(order.price, \"Цена\").to.eql(90000);",
+              "        pm.expect(order.status, \"Начальный статус\").to.eql(\"pending\");",
+              "        pm.expect(order.id, \"ID второго заказа\").to.not.eql(Number(pm.collectionVariables.get(\"paidOrderId\")));",
+              "        pm.collectionVariables.set(\"rejectedOrderId\", order.id);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"price\": 90000\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "10 - Ожидание отказа по второму заказу",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"По второму заказу отказано из-за нехватки средств или он ещё обрабатывается\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const order = pm.response.json();",
+              "        pm.expect(order.id, \"ID заказа\").to.eql(Number(pm.collectionVariables.get(\"rejectedOrderId\")));",
+              "        pm.expect(order.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(order.price, \"Цена\").to.eql(90000);",
+              "        if (order.status === \"pending\") {",
+              "            const now = Date.now();",
+              "            const deadline = Number(pm.collectionVariables.get(\"pollDeadline\")) || now + 12000;",
+              "            pm.expect(now, \"Истёк срок ожидания результата\").to.be.below(deadline);",
+              "            pm.collectionVariables.set(\"pollDeadline\", deadline);",
+              "            pm.execution.setNextRequest(pm.info.requestId);",
+              "            return;",
+              "        }",
+              "        pm.collectionVariables.unset(\"pollDeadline\");",
+              "        pm.expect(order.status, \"Итоговый статус\").to.eql(\"rejected\");",
+              "        pm.expect(order.reason, \"Причина отказа\").to.eql(\"insufficient_funds\");",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/orders/{{rejectedOrderId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders",
+            "{{rejectedOrderId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "11 - Баланс после отказа",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"После отказа баланс составляет 70000 копеек\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const account = pm.response.json();",
+              "        pm.expect(account.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(account.balance, \"Баланс в копейках\").to.eql(70000);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "12 - Ожидание уведомления об отказе",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Письмо об отказе сохранено для нужного заказа и получателя или ещё готовится\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const orderId = Number(pm.collectionVariables.get(\"rejectedOrderId\"));",
+              "        const result = pm.response.json();",
+              "        pm.expect(result.items, \"Список уведомлений\").to.be.an(\"array\");",
+              "        const items = result.items.filter(function (item) {",
+              "            return item.order_id === orderId;",
+              "        });",
+              "        if (items.length === 0) {",
+              "            const now = Date.now();",
+              "            const deadline = Number(pm.collectionVariables.get(\"pollDeadline\")) || now + 12000;",
+              "            pm.expect(now, \"Истёк срок ожидания результата\").to.be.below(deadline);",
+              "            pm.collectionVariables.set(\"pollDeadline\", deadline);",
+              "            pm.execution.setNextRequest(pm.info.requestId);",
+              "            return;",
+              "        }",
+              "        pm.collectionVariables.unset(\"pollDeadline\");",
+              "        pm.expect(items, \"Одно уведомление на заказ\").to.have.lengthOf(1);",
+              "        const item = items[0];",
+              "        pm.expect(item.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(item.email, \"Получатель\").to.eql(pm.collectionVariables.get(\"userEmail\"));",
+              "        pm.expect(item.subject, \"Тема\").to.eql(\"Заказ не оплачен\");",
+              "        pm.expect(item.body, \"Номер заказа в письме\").to.include(\"№\" + orderId);",
+              "        pm.expect(item.body, \"Результат оплаты в письме\").to.include(\"Недостаточно средств\");",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/notifications",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "notifications"
+          ]
+        }
+      },
+      "response": []
+    }
+  ]
+}

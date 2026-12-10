@@ -1,0 +1,74 @@
+@startuml
+title Вариант 3 - Event Collaboration
+
+actor "Клиент" as C
+participant "Пользователи" as U
+participant "Заказы" as O
+participant "Биллинг" as B
+participant "Брокер" as M
+participant "Уведомления" as N
+
+== Регистрация и создание счёта ==
+C -> U: POST /users/register
+U -> U: Сохранить профиль
+U -> M: UserRegistered в users.registered
+par Ответ и проверка счёта
+    M --> U: Подтверждение публикации
+    U --> C: 201 Created, профиль
+    C -> U: POST /users/login
+    U --> C: 200 OK, JWT
+    loop До готовности счёта или таймаута
+        C -> B: GET /accounts/{user_id}
+        B --> C: 404 до создания, затем 200 OK с балансом 0
+    end
+else Обработка регистрации
+    M -> B: UserRegistered
+    B -> B: Создать счёт и отметить обработку в транзакции
+    B --> M: ack
+end
+C -> B: POST /accounts/{user_id}/deposits
+B --> C: 200 OK, новый баланс
+
+== Оформление заказа ==
+C -> O: POST /orders (JWT, price)
+O -> O: Сохранить pending
+O -> M: OrderCreated в orders.created
+par Ответ и проверка заказа
+    M --> O: Подтверждение публикации
+    O --> C: 201 Created, pending
+    loop До итогового статуса или таймаута
+        C -> O: GET /orders/{order_id}
+        O --> C: 200 OK, pending, paid или rejected
+    end
+    C -> B: GET /accounts/{user_id}
+    B --> C: 200 OK, баланс после попытки оплаты
+    loop До появления письма по order_id или таймаута
+        C -> N: GET /notifications
+        N --> C: 200 OK, текущий список
+    end
+else Оплата и обработка результата
+    M -> B: OrderCreated
+    B -> B: Проверить событие и результат по order_id
+    alt Денег достаточно
+        B -> B: Атомарно списать деньги и сохранить результат
+        B -> M: PaymentSucceeded в payments.results
+    else Денег недостаточно
+        B -> B: Сохранить отказ, баланс не менять
+        B -> M: PaymentFailed в payments.results
+    end
+    par Подтверждение биллингу
+        M --> B: Подтверждение публикации результата
+        B --> M: ack OrderCreated
+    else Подписка заказов
+        M -> O: Доставить результат оплаты
+        O -> O: Сохранить paid или rejected и отметить обработку
+        O --> M: ack
+    else Подписка уведомлений
+        M -> N: Доставить результат оплаты
+        N -> U: GET /internal/users/{user_id}/contact
+        U --> N: 200 OK, email
+        N -> N: Сохранить письмо и отметку обработки в транзакции
+        N --> M: ack
+    end
+end
+@enduml

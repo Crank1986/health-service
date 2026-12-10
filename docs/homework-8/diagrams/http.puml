@@ -1,0 +1,46 @@
+@startuml
+title Вариант 1 - только HTTP
+
+actor "Клиент" as C
+participant "Пользователи" as U
+participant "Заказы" as O
+participant "Биллинг" as B
+participant "Уведомления" as N
+
+== Регистрация и пополнение ==
+C -> U: POST /users/register
+U -> U: Сохранить профиль
+U -> B: POST /accounts (user_id)
+B -> B: Создать счёт с балансом 0
+B --> U: 201 Created
+U --> C: 201 Created, профиль
+C -> U: POST /users/login
+U --> C: 200 OK, JWT
+C -> B: POST /accounts/{user_id}/deposits
+B --> C: 200 OK, новый баланс
+
+== Оформление заказа ==
+C -> O: POST /orders (JWT, price)
+O -> O: Сохранить pending
+O -> B: POST /accounts/{user_id}/withdrawals
+alt Денег достаточно
+    B -> B: Атомарно списать деньги и сохранить результат
+    B --> O: 200 OK, approved
+    O -> O: Сохранить paid
+else Денег недостаточно
+    B -> B: Сохранить отказ, баланс не менять
+    B --> O: 409 Conflict, insufficient_funds
+    O -> O: Сохранить rejected
+end
+O -> N: POST /internal/notifications (результат заказа)
+N -> U: GET /internal/users/{user_id}/contact
+U --> N: 200 OK, email
+N -> N: Сохранить письмо об успехе или отказе
+N --> O: 201 Created
+O --> C: 201 Created, paid или rejected
+
+C -> B: GET /accounts/{user_id}
+B --> C: 200 OK, баланс
+C -> N: GET /notifications
+N --> C: 200 OK, список с письмом по order_id
+@enduml

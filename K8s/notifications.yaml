@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notifications
+  namespace: hs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notifications
+  template:
+    metadata:
+      labels:
+        app: notifications
+    spec:
+      containers:
+        - name: notifications
+          image: otus-hw8-notifications:local
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 8003
+          env:
+            - name: NOTIFICATIONS_HTTP_ADDR
+              value: ":8003"
+
+            # Kubernetes подставит эти переменные в URL ниже.
+            - name: NOTIFICATIONS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-notifications-db-credentials
+                  key: CUSTOM_PASSWORD
+            - name: RABBITMQ_USER
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-rabbitmq-credentials
+                  key: RABBITMQ_DEFAULT_USER
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-rabbitmq-credentials
+                  key: RABBITMQ_DEFAULT_PASS
+            - name: NOTIFICATIONS_DATABASE_URL
+              value: "postgres://notifications_app:$(NOTIFICATIONS_DB_PASSWORD)@notifications-db-postgres:5432/notifications_db?sslmode=disable"
+            - name: RABBITMQ_URL
+              value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@rabbitmq:5672/%2F"
+            - name: USERS_BASE_URL
+              value: "http://health-app-service"
+            - name: NOTIFICATIONS_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-notifications-service-token
+                  key: NOTIFICATIONS_SERVICE_TOKEN
+            # Уведомления проверяют JWT тем же ключом, которым его подписывает Users.
+            - name: JWT_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: jwt-signing
+                  key: JWT_SIGNING_KEY
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notifications-service
+  namespace: hs
+spec:
+  selector:
+    app: notifications
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
