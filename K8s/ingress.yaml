@@ -3,24 +3,47 @@ kind: Ingress
 metadata:
   name: health-ingress
   namespace: hs
+  annotations:
+    nginx.ingress.kubernetes.io/use-regex: "true"
 spec:
   ingressClassName: nginx
   rules:
   - host: arch.homework
     http:
       paths:
-      - path: /health/
-        pathType: Prefix
+      - path: /health(/.*)?$
+        pathType: ImplementationSpecific
         backend:
           service:
             name: health-app-service
             port:
               number: 80
-      - path: /users
-        pathType: Prefix
+      - path: /users(/.*)?$
+        pathType: ImplementationSpecific
         backend:
           service:
             name: health-app-service
+            port:
+              number: 80
+      - path: /accounts(/.*)?$
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: billing-service
+            port:
+              number: 80
+      - path: /orders(/.*)?$
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: orders-service
+            port:
+              number: 80
+      - path: /notifications$
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: notifications-service
             port:
               number: 80
 ---
@@ -38,7 +61,7 @@ spec:
   - host: arch.homework
     http:
       paths:
-      - path: /otusapp/artem(/|$)(.*)
+      - path: /otusapp/artem(/|$)(health/?|users(/[^/]+)?/?)$
         pathType: ImplementationSpecific
         backend:
           service:

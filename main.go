@@ -23,14 +23,18 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"health-service/internal/auth"
+
 	"golang.org/x/crypto/argon2"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 // httpRequestDuration хранит распределение длительности запросов.
@@ -260,7 +264,7 @@ func hashPassword(password string) string {
 	const parallelism = 1
 	const keyLength = 32
 
-	// Создаём 16 байт криптографически случайной соли, соли? Ну да мы же в Санкт - Питербурге:DD
+	// Создаём 16 байт криптографически случайной соли
 	salt := make([]byte, 16)
 	rand.Read(salt)
 
@@ -337,43 +341,6 @@ func createAccessToken(userID int64, signingKey []byte) (string, error) {
 	return token.SignedString(signingKey)
 }
 
-// parseAccessToken проверяет JWT и возвращает ID его владельца
-func parseAccessToken(tokenString string, signingKey []byte) (int64, error) {
-	// Не проверяем токены с отсутствующим или слишком коротким ключом
-	if len(signingKey) < 32 {
-		return 0, fmt.Errorf("некорректный ключ проверки JWT")
-	}
-
-	// Подготавливаес структуру для полей токена
-	var claims jwt.RegisteredClaims
-
-	token, err := jwt.ParseWithClaims(
-		tokenString,
-		&claims,
-		// Библиотека использует этот ключ для проверки подписи
-		func(token *jwt.Token) (any, error) {
-			return signingKey, nil
-		},
-		// Разрешаем только выбранный алгоритм
-		jwt.WithValidMethods([]string{"HS256"}),
-		// Проверяем издателя, получателя и срок действия
-		jwt.WithIssuer("health-service"),
-		jwt.WithAudience("health-service-api"),
-		jwt.WithExpirationRequired(),
-	)
-	if err != nil || !token.Valid {
-		return 0, fmt.Errorf("Недействительный JWT")
-	}
-
-	// Используем sub только после успешной проверки токена
-	userID, err := strconv.ParseInt(claims.Subject, 10, 64)
-	if err != nil || userID <= 0 {
-		return 0, fmt.Errorf("некорректный ID пользователя в JWT")
-	}
-
-	return userID, nil
-}
-
 // requireOwnerMiddleware разрешает операцию только владельцу профиля
 func requireOwnerMiddleware(
 	signingKey []byte,
@@ -388,8 +355,8 @@ func requireOwnerMiddleware(
 			return
 		}
 
-		// Устанавливаем личность только по проверенному токену
-		userID, err := parseAccessToken(parts[1], signingKey)
+		// Берём ID пользователя из уже проверенного JWT
+		userID, err := auth.ParseAccessToken(parts[1], signingKey)
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "Недействительный токен", http.StatusUnauthorized)
@@ -658,8 +625,84 @@ func loginHandler(
 	w.Write(data)
 }
 
+type userRegisteredEvent struct {
+	EventID      string    `json:"event_id"`
+	EventType    string    `json:"event_type"`
+	EventVersion int       `json:"event_version"`
+	OccurredAt   time.Time `json:"occurred_at"`
+	UserID       int64     `json:"user_id"`
+}
+
+func encodeUserRegistered(userID int64, eventID string, occurredAt time.Time) ([]byte, error) {
+	event := userRegisteredEvent{
+		EventID:      eventID,
+		EventType:    "UserRegistered",
+		EventVersion: 1,
+		OccurredAt:   occurredAt.UTC(),
+		UserID:       userID,
+	}
+	return json.Marshal(event)
+}
+
+func newUserRegisteredPayload(userID int64) ([]byte, error) {
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return nil, fmt.Errorf("не удалось создать ID события: %w", err)
+	}
+	return encodeUserRegistered(userID, id.String(), time.Now())
+}
+
+func publishUserRegistered(ctx context.Context, conn *amqp.Connection, userID int64) error {
+	body, err := newUserRegisteredPayload(userID)
+	if err != nil {
+		return err
+	}
+	ch, err := conn.Channel()
+	if err != nil {
+		return fmt.Errorf("не удалось открыть AMQP-канал: %w", err)
+	}
+	defer ch.Close()
+
+	if err := ch.Confirm(false); err != nil {
+		return fmt.Errorf("не удалось включить подтверждения: %w", err)
+	}
+
+	returns := ch.NotifyReturn(make(chan amqp.Return, 1))
+
+	message := amqp.Publishing{
+		ContentType:  "application/json",
+		DeliveryMode: amqp.Persistent,
+		Body:         body,
+	}
+
+	confirmation, err := ch.PublishWithDeferredConfirmWithContext(
+		ctx, "otus.events", "users.registered", true, false, message,
+	)
+	if err != nil {
+		return fmt.Errorf("не удалось отправить UserRegistered: %w", err)
+	}
+
+	confirmed, err := confirmation.WaitContext(ctx)
+	if err != nil {
+		return fmt.Errorf("не удалось дождаться подтверждения: %w", err)
+	}
+	if !confirmed {
+		return fmt.Errorf("не получено положительное подтверждение UserRegistered")
+	}
+
+	select {
+	case returned, ok := <-returns:
+		if !ok {
+			return fmt.Errorf("канал возвратов RabbitMQ закрылся")
+		}
+		return fmt.Errorf("UserRegistered не попал в очередь: %s", returned.ReplyText)
+	default:
+		return nil
+	}
+}
+
 // registerHandler принимает анкету, регистрирует пользователя и возвращает запись с ID.
-func registerHandler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
+func registerHandler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, rabbitConn *amqp.Connection) {
 	input, err := decodeRegister(r)
 	if err != nil {
 		// Данные не прошли проверку, запись в БД не появилась
@@ -711,7 +754,26 @@ func registerHandler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool)
 		return
 	}
 
-	// INSERT завершился успешно, БД вернула ID созданной записи
+	// Даём публикации отдельный контекст с таймаутом в пять секунд
+	// По нему ограничим ожидание подтверждения от RabbitMQ
+	// Если HTTP-запрос отменится, этот контекст тоже отменится
+	publishCtx, CancelPublish := context.WithTimeout(r.Context(), 5*time.Second)
+	defer CancelPublish()
+
+	// Публикуем событие с ID, который вернула база.
+	// publishUserRegistered проверяет подтверждение и возврат сообщения
+	if err := publishUserRegistered(publishCtx, rabbitConn, user.ID); err != nil {
+		slog.Error("Не удалось опубликовать UserRegistred", "user_id", user.ID, "error", err)
+
+		// К этому моменту мы уже сохранили пользователя в PostgreSQL
+		// Отправляем 503 и выходим до 201 Created
+		http.Error(w, "Не удалось опубликовать событие регистрации", http.StatusServiceUnavailable)
+		return
+	}
+	// при успехе обработчик продолжит работу и вернёт 201 Created
+	// Биллинг создаст счёт отдельно когда получит событие
+
+	// Пользователь сохранён, публикация UserRegistered подтверждена.
 	slog.Info("Пользователь зарегистрирован",
 		"event", "user_registered",
 		"operation", "register_user",
@@ -736,7 +798,7 @@ func registerHandler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool)
 }
 
 // createUserHandler принимает анкету, сохраняет пользователя и возвращает запись с ID.
-func createUserHandler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
+func createUserHandler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, rabbitConn *amqp.Connection) {
 	input, err := decodeCreateUser(r)
 	if err != nil {
 		// Данные не прошли проверку, запись в БД не появилась
@@ -779,6 +841,24 @@ func createUserHandler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Poo
 		http.Error(w, "Внутренняя ошибка сервера", http.StatusInternalServerError)
 		return
 	}
+	// Даём публикации отдельный контекст с таймаутом в пять секунд
+	// По нему ограничим ожидание подтверждения от RabbitMQ
+	// Если HTTP-запрос отменится, этот контекст тоже отменится
+	publishCtx, CancelPublish := context.WithTimeout(r.Context(), 5*time.Second)
+	defer CancelPublish()
+
+	// Публикуем событие с ID, который вернула база.
+	// publishUserRegistered проверяет подтверждение и возврат сообщения
+	if err := publishUserRegistered(publishCtx, rabbitConn, user.ID); err != nil {
+		slog.Error("Не удалось опубликовать UserRegistred", "user_id", user.ID, "error", err)
+
+		// К этому моменту мы уже сохранили пользователя в PostgreSQL
+		// Отправляем 503 и выходим до 201 Created
+		http.Error(w, "Не удалось опубликовать событие регистрации", http.StatusServiceUnavailable)
+		return
+	}
+	// при успехе обработчик продолжит работу и вернёт 201 Created
+	// Биллинг создаст счёт отдельно когда получит событие
 
 	// INSERT завершился успешно, БД вернула ID созданной записи
 	slog.Info("Пользователь создан",
@@ -1065,6 +1145,64 @@ func handler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 	w.Write(data)
 }
 
+func writeUserContractJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		slog.Error("Не удалось записать ответ контакта", "error", err)
+	}
+}
+
+func getUserContactHandler(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, serviceToken string) {
+	//  Проверяем сервисный токен до чтения ID и обращения к БД
+	parts := strings.Fields(r.Header.Get("Authorization"))
+	if serviceToken == "" || len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") ||
+		subtle.ConstantTimeCompare([]byte(parts[1]), []byte(serviceToken)) != 1 {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeUserContractJSON(w, http.StatusUnauthorized, map[string]string{
+			"code":    "unauthorized",
+			"message": "Требуется действительный сервис токен",
+		})
+		return
+	}
+
+	userID, err := strconv.ParseInt(r.PathValue("user_id"), 10, 64)
+	if err != nil || userID <= 0 {
+		writeUserContractJSON(w, http.StatusBadRequest, map[string]string{
+			"code":    "invalid_user_id",
+			"message": "ID пользователя должен быть положительным целым числом",
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	// Для уведомления нужен только email
+	var email string
+	err = pool.QueryRow(ctx, "SELECT email FROM users WHERE id = $1", userID).Scan(&email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeUserContractJSON(w, http.StatusNotFound, map[string]string{
+			"code":    "user_not_found",
+			"message": "Пользователь не найден",
+		})
+		return
+	}
+	if err != nil {
+		slog.Error("Не удалось получить контакт польозвателя", "user_id", userID, "error", err)
+		writeUserContractJSON(w, http.StatusInternalServerError, map[string]string{
+			"code":    "internal_error",
+			"message": "Не удалось получить контакт пользователя",
+		})
+		return
+	}
+
+	writeUserContractJSON(w, http.StatusOK, map[string]any{
+		"user_id": userID,
+		"email":   email,
+	})
+}
+
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	// Проверяем, что HTTP-сервер отвечает; доступность БД этот обработчик не проверяет.
 	response := map[string]string{"status": "OK"}
@@ -1156,6 +1294,39 @@ func main() {
 	defer pool.Close() // Закрываем пул при обычном выходе из main.
 	slog.Info("Соединение с PostgreSQL проверено", "event", "database_connected")
 
+	// читаем адрес RabbitMQ из окружения. В адресе есть пароль
+	// поэтому сам адрес в лог не выводим
+	rabbitURL := os.Getenv("RABBITMQ_URL")
+	if rabbitURL == "" {
+		slog.Error("RABBITMQ_URL не задана")
+
+		// os.Exit завершает процесс сразу, поэтому defer не сработает.
+		// Будем закрывать открытый пул явно
+		pool.Close()
+		os.Exit(1)
+	}
+
+	// Открываем одно соединение при запуске сервиса.
+	// Обработчики регистрации будут переиспользовать его
+	rabbitConn, err := amqp.Dial(rabbitURL)
+	if err != nil {
+		slog.Error("Не удалось подключиться к RabbitMQ", "error_type",
+			fmt.Sprintf("%T", err))
+		pool.Close()
+		os.Exit(1)
+	}
+
+	// При обычном выходи из Main() закроем соединение через defer.
+	defer rabbitConn.Close()
+
+	contactToken := strings.TrimSpace(os.Getenv("NOTIFICATIONS_SERVICE_TOKEN"))
+	const contactRoute = "/internal/users/{user_id}/contact"
+
+	http.HandleFunc("GET "+contactRoute, metricsMiddleware(contactRoute, func(w http.ResponseWriter, r *http.Request) {
+		getUserContactHandler(w, r, pool, contactToken)
+	},
+	))
+
 	// Функция-посредник передаёт обработчику уже созданный пул, не создавая новый на каждый запрос.
 	// Подключаем подсчёт запросов к чтению пользователя.
 	http.HandleFunc("GET /users/{id}", metricsMiddleware(
@@ -1176,7 +1347,7 @@ func main() {
 		"/users/register",
 		func(w http.ResponseWriter, r *http.Request) {
 			// Передаём обработчику регистрации общий пул подключений к БД
-			registerHandler(w, r, pool)
+			registerHandler(w, r, pool, rabbitConn)
 		},
 	))
 
@@ -1196,7 +1367,7 @@ func main() {
 		// Эта функция станет параметром next внутри metricsMiddleware.
 		func(w http.ResponseWriter, r *http.Request) {
 			// Передаём запрос и доступ к БД существующему обработчику создания.
-			createUserHandler(w, r, pool)
+			createUserHandler(w, r, pool, rabbitConn)
 		},
 	))
 

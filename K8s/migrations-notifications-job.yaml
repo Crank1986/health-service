@@ -1,0 +1,41 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: notifications-migration-001
+  namespace: hs
+spec:
+  # При ошибке Kubernetes не запустит миграции повторно.
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: postgres:18.6
+          command: ["psql"]
+          args:
+            - "--no-password"
+            - "--set=ON_ERROR_STOP=1"
+            - "--single-transaction"
+            - "--file=/migrations/001_create_notifications.sql"
+          env:
+            # psql читает параметры подключения из переменных PG*.
+            - name: PGHOST
+              value: notifications-db-postgres
+            - name: PGDATABASE
+              value: notifications_db
+            - name: PGUSER
+              value: notifications_app
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-notifications-db-credentials
+                  key: CUSTOM_PASSWORD
+          volumeMounts:
+            - name: migration-sql
+              mountPath: /migrations
+              readOnly: true
+      volumes:
+        - name: migration-sql
+          configMap:
+            name: notifications-migrations
