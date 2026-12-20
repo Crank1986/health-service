@@ -2,9 +2,176 @@
 
 HTTP-сервис на Go: регистрация, вход с JWT и CRUD профилей с хранением в PostgreSQL. Приложение разворачивается в Kubernetes, PostgreSQL устанавливается через Helm, схема создаётся и изменяется отдельными Job.
 
+Задание №8 - Stream Processing. [Три варианта взаимодействия и контракты OpenAPI/AsyncAPI](docs/homework-8/architecture.md), [диаграмма реализованного Event Collaboration](docs/homework-8/diagrams/event-collaboration.png), [установка и проверка](#задание-8-установка-и-проверка).
+
+Для предпросмотра диаграмм установите расширение [PlantUML для VS Code](https://marketplace.visualstudio.com/items?itemName=jebbs.plantuml), откройте файл `.puml` из [каталога диаграмм](docs/homework-8/diagrams/) и нажмите `Option+D` на macOS или `Alt+D` на Windows и Linux.
+
 Задание №7: [архитектура, схема, установка в namespace hs и тесты Postman/Newman](docs/OTUS_LESSON_7_SUBMISSION.md). Подтверждённый прогон: 12 запросов, 43 теста, 0 ошибок.
 
 Задание №6: [централизованное логирование - установка, проверки и скриншоты](docs/OTUS_LESSON_6_SUBMISSION.md). Приложение пишет JSON-логи, Fluent Bit отправляет их в Elasticsearch, Kibana показывает события приложения и миграций. Мониторинг из задания №5 для запуска EFK не требуется.
+
+## Задание 8. Установка и проверка
+
+Сервисы разворачиваются в namespace `hs`. Сервис пользователей публикует событие регистрации в RabbitMQ, а биллинг создаёт счёт. Сервис заказов публикует событие нового заказа. Биллинг списывает средства при достаточном остатке и публикует результат оплаты. Сервис заказов обновляет статус, а сервис уведомлений сохраняет письмо. Каждый сервис использует свою БД PostgreSQL.
+
+<details>
+<summary>Диаграмма взаимодействия сервисов</summary>
+
+![Регистрация, обработка заказа и сохранение уведомления в Event Collaboration](docs/homework-8/diagrams/event-collaboration.png)
+
+</details>
+
+Выполняйте команды из корня проекта. Понадобятся Docker, Minikube, kubectl, Helm и OpenSSL. Для запуска Newman также нужны Node.js и npm. Команды рассчитаны на профиль и контекст `minikube`.
+
+### Namespace и Secrets
+
+Поднимите Minikube, если профиль ещё не запущен. Примените манифест namespace и проверьте наличие StorageClass `standard`.
+
+```bash
+minikube start --profile minikube --driver docker
+kubectl --context minikube apply -f K8s/ns.yaml
+kubectl --context minikube get storageclass standard
+```
+
+Для первой установки создайте Secrets. Общий ключ JWT используется всеми HTTP-сервисами, токен уведомлений используется сервисами пользователей и уведомлений. Для существующей установки используйте уже созданные Secrets и пропустите соответствующие команды `create`.
+
+```bash
+kubectl --context minikube -n hs create secret generic postgres-credentials \
+  --from-literal=CUSTOM_USER=user_app \
+  --from-literal=postgres-password="$(openssl rand -hex 32)" \
+  --from-literal=CUSTOM_PASSWORD="$(openssl rand -hex 32)"
+
+for hw8_db in billing orders notifications; do
+  kubectl --context minikube -n hs create secret generic "hw8-${hw8_db}-db-credentials" \
+    --from-literal=postgres-password="$(openssl rand -hex 32)" \
+    --from-literal=CUSTOM_PASSWORD="$(openssl rand -hex 32)"
+done
+
+kubectl --context minikube -n hs create secret generic hw8-rabbitmq-credentials \
+  --from-literal=RABBITMQ_DEFAULT_USER=app \
+  --from-literal=RABBITMQ_DEFAULT_PASS="$(openssl rand -hex 32)"
+kubectl --context minikube -n hs create secret generic jwt-signing \
+  --from-literal=JWT_SIGNING_KEY="$(openssl rand -hex 32)"
+kubectl --context minikube -n hs create secret generic hw8-notifications-service-token \
+  --from-literal=NOTIFICATIONS_SERVICE_TOKEN="$(openssl rand -hex 32)"
+```
+
+### PostgreSQL и миграции
+
+Установите четыре Helm-релиза. Установленный `users-db` из задания №7 можно использовать повторно. Для уже работающего релиза пропустите его `helm install`.
+
+```bash
+helm install users-db oci://registry-1.docker.io/cloudpirates/postgres \
+  --kube-context minikube -n hs --version 0.21.2 \
+  --values helm/postgres/values.yaml --wait --timeout 5m
+
+for hw8_db in billing orders notifications; do
+  hw8_db_user="${hw8_db}_app"
+  if [ "$hw8_db" = billing ]; then hw8_db_user=billing; fi
+  helm install "${hw8_db}-db" oci://registry-1.docker.io/cloudpirates/postgres \
+    --kube-context minikube -n hs --version 0.21.2 \
+    --values helm/postgres/values.yaml \
+    --set-string "auth.existingSecret=hw8-${hw8_db}-db-credentials" \
+    --set-string "customUser.existingSecret=hw8-${hw8_db}-db-credentials" \
+    --set-string "customUser.name=${hw8_db_user}" \
+    --set-string "customUser.database=${hw8_db}_db" \
+    --wait --timeout 5m
+done
+```
+
+Миграции пользователей выполняются последовательно. Если схема уже подготовлена в задании №7, используйте существующую БД и пропустите миграции пользователей.
+
+```bash
+kubectl --context minikube apply -f K8s/migrations-configmap.yaml -f K8s/migrations-job.yaml
+kubectl --context minikube -n hs wait --for=condition=complete job/users-migration-001 --timeout=120s
+kubectl --context minikube apply -f K8s/migrations-auth-job.yaml
+kubectl --context minikube -n hs wait --for=condition=complete job/users-migration-002 --timeout=120s
+```
+
+Для остальных БД создайте ConfigMap из каталогов SQL и дождитесь завершения Job.
+
+```bash
+for hw8_db in billing orders notifications; do
+  kubectl --context minikube -n hs create configmap "${hw8_db}-migrations" \
+    --from-file="migrations/${hw8_db}/" --dry-run=client -o yaml | kubectl --context minikube apply -f -
+done
+
+kubectl --context minikube apply \
+  -f K8s/migrations-billing-job.yaml -f K8s/migrations-orders-job.yaml \
+  -f K8s/migrations-notifications-job.yaml
+kubectl --context minikube -n hs wait --for=condition=complete \
+  job/billing-migration-001-002 job/orders-migration-001 job/notifications-migration-001 --timeout=120s
+```
+
+### RabbitMQ и образы сервисов
+
+Разверните брокер и загрузите топологию до запуска приложений. Файл определений создаёт обменник `otus.events`, очереди и привязки для регистрации, заказов и платежей.
+
+```bash
+kubectl --context minikube apply -f K8s/RabbitMQ/
+kubectl --context minikube -n hs rollout status statefulset/rabbitmq --timeout=180s
+kubectl --context minikube -n hs exec rabbitmq-0 -- \
+  rabbitmqctl import_definitions /etc/rabbitmq/hw8/definitions.json
+```
+
+Соберите локальные образы общим Dockerfile и загрузите их в профиль `minikube`. Манифесты ссылаются на эти теги образов.
+
+```bash
+docker build --build-arg GO_PACKAGE=. --build-arg HTTP_PORT=8000 -t otus-hw8-users:local .
+docker build --build-arg GO_PACKAGE=./cmd/billing --build-arg HTTP_PORT=8001 -t otus-hw8-billing:local .
+docker build --build-arg GO_PACKAGE=./cmd/orders --build-arg HTTP_PORT=8002 -t otus-hw8-orders:local .
+docker build --build-arg GO_PACKAGE=./cmd/notifications --build-arg HTTP_PORT=8003 -t otus-hw8-notifications:local .
+
+for hw8_app in users billing orders notifications; do
+  minikube -p minikube image load --daemon "otus-hw8-${hw8_app}:local"
+done
+
+kubectl --context minikube apply \
+  -f K8s/app-configmap.yaml -f K8s/svc.yaml -f K8s/dp.yaml \
+  -f K8s/billing.yaml -f K8s/orders.yaml -f K8s/notifications.yaml
+
+for hw8_deployment in health-service billing orders notifications; do
+  kubectl --context minikube -n hs rollout status "deployment/${hw8_deployment}" --timeout=180s
+done
+```
+
+### Публичный адрес и Newman
+
+Для `arch.homework` нужен контроллер Ingress с классом `nginx`. При первой установке выполните следующий блок, при существующем контроллере перейдите к применению манифеста Ingress.
+
+```bash
+helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx/
+helm repo update
+helm install nginx ingress-nginx/ingress-nginx \
+  --kube-context minikube -n hs --version 4.15.1 \
+  --set controller.service.type=LoadBalancer --wait --timeout 5m
+```
+
+```bash
+kubectl --context minikube apply -f K8s/ingress.yaml
+```
+
+Добавьте в `/etc/hosts` строку `127.0.0.1 arch.homework` и оставьте `minikube -p minikube tunnel` работающим в отдельном терминале. Проверьте `/health/` через Ingress. Ожидается ответ `200` с телом `{"status":"OK"}`.
+
+```bash
+curl --noproxy arch.homework --include --max-time 10 http://arch.homework/health/
+```
+
+Импортируйте [коллекцию Stream Processing](K8s/postman/stream-processing.postman_collection.json) в Postman или выполните из корня проекта:
+
+```bash
+NO_PROXY=arch.homework,localhost,127.0.0.1 \
+no_proxy=arch.homework,localhost,127.0.0.1 \
+npx --yes newman@6.2.3 run K8s/postman/stream-processing.postman_collection.json \
+  --delay-request 250 --timeout-request 10000 --timeout 120000 \
+  --bail failure --reporters cli --color off
+```
+
+В коллекции задано начальное значение `baseUrl` = `http://arch.homework`. Каждый запуск создаёт нового пользователя, пополняет счёт и проверяет оплаченный и отклонённый заказы. В выводе Newman видны методы, URL, тела запросов и ответов и статусы HTTP. Пароль и JWT маскируются. Задержка между запросами позволяет наблюдать за асинхронным обновлением состояния, а проверки чтения повторяются при необходимости до своего тайм-аута. Значения задержки и тайм-аутов заданы в миллисекундах.
+
+Подтверждённый прогон 10 декабря 2026 на Minikube с Newman 6.2.3 - **12 запросов, 12 проверок, 0 ошибок**, 3,8 с. После оплаты заказа на 30 000 копеек баланс составил 70 000 копеек. Заказ на 90 000 копеек завершился с `rejected` и `insufficient_funds`, баланс сохранился. Для обоих заказов найдено письмо с ожидаемым результатом.
+
+Далее приведены материалы по сервису пользователей, мониторингу и логированию из предыдущих заданий.
 
 ## Как устроено приложение
 

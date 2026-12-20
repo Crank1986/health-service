@@ -1,0 +1,913 @@
+openapi: 3.0.3
+info:
+  title: ДЗ №8 - HTTP и события для уведомлений
+  version: 1.0.0
+servers:
+- url: http://arch.homework
+tags:
+- name: billing
+- name: notifications
+- name: orders
+- name: users
+paths:
+  /accounts:
+    post:
+      operationId: createAccount
+      summary: Создать счёт с нулевым балансом
+      security:
+      - serviceToken: []
+      responses:
+        '201':
+          description: Создать счёт с нулевым балансом
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NewAccount'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Недействительный сервисный токен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Нет права создавать счета
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Счёт уже существует
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountConflict'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountInput'
+      servers:
+      - url: http://billing-service
+      tags:
+      - billing
+  /accounts/{user_id}/withdrawals:
+    parameters:
+    - name: user_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    post:
+      operationId: withdrawMoney
+      summary: Оплатить заказ со счёта
+      security:
+      - serviceToken: []
+      responses:
+        '200':
+          description: Оплатить заказ со счёта
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentApproved'
+        '400':
+          description: Некорректные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Недействительный сервисный токен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Нет права списывать деньги
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Счёт не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '409':
+          description: Недостаточно средств либо конфликт параметров повторной оплаты
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/PaymentDeclined'
+                - $ref: '#/components/schemas/PaymentConflict'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WithdrawalInput'
+      servers:
+      - url: http://billing-service
+      description: Одна попытка оплаты на order_id. Точный повтор возвращает сохранённый ответ без списания.
+        Другие user_id или amount для того же order_id дают payment_request_conflict. balance в повторном ответе
+        относится к первоначальной попытке, текущий остаток читайте через GET счёта.
+      tags:
+      - billing
+  /accounts/{user_id}:
+    parameters:
+    - name: user_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    get:
+      operationId: getAccount
+      summary: Получить свой баланс
+      security:
+      - userJwt: []
+      responses:
+        '200':
+          description: Получить свой баланс
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Недействительный JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Счёт другого пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Счёт ещё не создан или не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: user_id должен совпадать с sub проверенного JWT.
+      tags:
+      - billing
+  /accounts/{user_id}/deposits:
+    parameters:
+    - name: user_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    post:
+      operationId: depositMoney
+      summary: Пополнить свой счёт
+      security:
+      - userJwt: []
+      responses:
+        '200':
+          description: Пополнить свой счёт
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          description: Некорректный запрос
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Недействительный JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Счёт другого пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Счёт ещё не создан или не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepositInput'
+      description: Каждый принятый запрос является отдельным пополнением. Сумма и новый баланс должны помещаться
+        в int64; переполнение отклоняется с 400 без изменения остатка.
+      tags:
+      - billing
+  /notifications:
+    get:
+      operationId: listNotifications
+      summary: Получить свои сообщения
+      security:
+      - userJwt: []
+      responses:
+        '200':
+          description: Получить свои сообщения
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notifications'
+        '401':
+          description: Недействительный JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      description: Владелец определяется из sub JWT. Возвращаются только его сообщения, по id по возрастанию;
+        без сообщений items=[]. Реальной отправки email нет.
+      tags:
+      - notifications
+  /orders:
+    post:
+      operationId: createOrder
+      summary: Создать заказ
+      security:
+      - userJwt: []
+      responses:
+        '201':
+          description: Создать заказ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompletedOrder'
+        '400':
+          description: Некорректная цена или запрос
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Недействительный JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderInput'
+      description: 'Оплата завершена, итоговый статус сохранён, публикация OrderPaid или OrderRejected подтверждена;
+        уведомление может ещё отсутствовать. Владелец определяется из sub JWT. Предусловие: счёт уже существует.
+        Повтор POST без отдельного ключа идемпотентности создаёт новый заказ.'
+      tags:
+      - orders
+  /orders/{order_id}:
+    parameters:
+    - name: order_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    get:
+      operationId: getOrder
+      summary: Получить свой заказ
+      security:
+      - userJwt: []
+      responses:
+        '200':
+          description: Получить свой заказ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          description: Некорректный ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Недействительный JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Заказ другого пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Заказ не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      tags:
+      - orders
+  /users/register:
+    post:
+      operationId: registerUser
+      summary: Зарегистрировать пользователя
+      security: []
+      responses:
+        '201':
+          description: Зарегистрировать пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: Некорректные данные
+          content:
+            text/plain:
+              schema:
+                type: string
+        '409':
+          description: Email уже зарегистрирован
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          description: Внутренняя ошибка
+          content:
+            text/plain:
+              schema:
+                type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Registration'
+      description: Пользователь сохранён, биллинг подтвердил создание счёта с балансом 0.
+      tags:
+      - users
+  /users:
+    post:
+      operationId: createLegacyUser
+      summary: Создать пользователя через устаревший API
+      security: []
+      responses:
+        '201':
+          description: Зарегистрировать пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: Некорректные данные
+          content:
+            text/plain:
+              schema:
+                type: string
+        '409':
+          description: Email уже зарегистрирован
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          description: Внутренняя ошибка
+          content:
+            text/plain:
+              schema:
+                type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LegacyUserInput'
+      description: Пользователь сохранён, биллинг подтвердил создание счёта с балансом 0. Создание счёта выполняется
+        и для этого пути. Без пароля вход невозможен; основной сценарий использует /users/register.
+      deprecated: true
+      tags:
+      - users
+  /users/login:
+    post:
+      operationId: loginUser
+      summary: Получить JWT
+      security: []
+      responses:
+        '200':
+          description: Получить JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginOutput'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                - no-store
+              description: Не сохранять ответ с токеном в кеше.
+        '400':
+          description: Некорректный запрос
+          content:
+            text/plain:
+              schema:
+                type: string
+        '401':
+          description: Неверный email или пароль
+          content:
+            text/plain:
+              schema:
+                type: string
+        '500':
+          description: Внутренняя ошибка
+          content:
+            text/plain:
+              schema:
+                type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginInput'
+      tags:
+      - users
+  /internal/users/{user_id}/contact:
+    parameters:
+    - name: user_id
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    get:
+      operationId: getUserContact
+      summary: Получить контакт пользователя
+      security:
+      - serviceToken: []
+      responses:
+        '200':
+          description: Получить контакт пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Contact'
+        '400':
+          description: Некорректный ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Недействительный сервисный токен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Сервису запрещено читать контакты
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Пользователь не найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      servers:
+      - url: http://health-app-service
+      tags:
+      - users
+components:
+  securitySchemes:
+    userJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    serviceToken:
+      type: http
+      scheme: bearer
+      description: Отдельный сервисный токен; проверяются идентичность вызывающего сервиса и права операции.
+  schemas:
+    Account:
+      type: object
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Текущий баланс в копейках.
+      required:
+      - user_id
+      - balance
+      additionalProperties: false
+    AccountConflict:
+      type: object
+      properties:
+        code:
+          type: string
+          enum:
+          - account_already_exists
+        message:
+          type: string
+      required:
+      - code
+      - message
+      additionalProperties: false
+    AccountInput:
+      type: object
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+      - user_id
+      additionalProperties: false
+    DepositInput:
+      type: object
+      properties:
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Сумма пополнения в копейках.
+      required:
+      - amount
+      additionalProperties: false
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+      required:
+      - code
+      - message
+      additionalProperties: false
+    NewAccount:
+      type: object
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+          enum:
+          - 0
+          description: Начальный баланс в копейках.
+      required:
+      - user_id
+      - balance
+      additionalProperties: false
+    PaymentApproved:
+      type: object
+      properties:
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          type: string
+          enum:
+          - approved
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - order_id
+      - status
+      - balance
+      additionalProperties: false
+    PaymentConflict:
+      type: object
+      properties:
+        code:
+          type: string
+          enum:
+          - payment_request_conflict
+        message:
+          type: string
+      required:
+      - code
+      - message
+      additionalProperties: false
+    PaymentDeclined:
+      type: object
+      properties:
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          type: string
+          enum:
+          - declined
+        reason:
+          type: string
+          enum:
+          - insufficient_funds
+        balance:
+          type: integer
+          format: int64
+          minimum: 0
+      required:
+      - order_id
+      - status
+      - reason
+      - balance
+      additionalProperties: false
+    WithdrawalInput:
+      type: object
+      properties:
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Сумма списания в копейках.
+      required:
+      - order_id
+      - amount
+      additionalProperties: false
+    Notification:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        email:
+          type: string
+          format: email
+        subject:
+          type: string
+        body:
+          type: string
+      required:
+      - id
+      - user_id
+      - order_id
+      - email
+      - subject
+      - body
+      additionalProperties: false
+    Notifications:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Notification'
+      required:
+      - items
+      additionalProperties: false
+    CompletedOrder:
+      oneOf:
+      - $ref: '#/components/schemas/PaidOrder'
+      - $ref: '#/components/schemas/RejectedOrder'
+    Order:
+      oneOf:
+      - $ref: '#/components/schemas/PendingOrder'
+      - $ref: '#/components/schemas/PaidOrder'
+      - $ref: '#/components/schemas/RejectedOrder'
+    OrderInput:
+      type: object
+      properties:
+        price:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Цена в копейках. user_id определяется из JWT.
+      required:
+      - price
+      additionalProperties: false
+    PaidOrder:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        price:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          type: string
+          enum:
+          - paid
+      required:
+      - id
+      - user_id
+      - price
+      - status
+      additionalProperties: false
+    PendingOrder:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        price:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          type: string
+          enum:
+          - pending
+      required:
+      - id
+      - user_id
+      - price
+      - status
+      additionalProperties: false
+    RejectedOrder:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        price:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          type: string
+          enum:
+          - rejected
+        reason:
+          type: string
+          enum:
+          - insufficient_funds
+      required:
+      - id
+      - user_id
+      - price
+      - status
+      - reason
+      additionalProperties: false
+    Contact:
+      type: object
+      properties:
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        email:
+          type: string
+          format: email
+      required:
+      - user_id
+      - email
+      additionalProperties: false
+    LegacyUserInput:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Пробелы по краям удаляются; результат не должен быть пустым.
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 200
+          description: Пробелы по краям удаляются; адрес должен быть уникальным.
+      required:
+      - name
+      - email
+      additionalProperties: false
+    LoginInput:
+      type: object
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          format: password
+          writeOnly: true
+      required:
+      - email
+      - password
+      additionalProperties: false
+    LoginOutput:
+      type: object
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum:
+          - Bearer
+      required:
+      - access_token
+      - token_type
+      additionalProperties: false
+    Registration:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Пробелы по краям удаляются; результат не должен быть пустым.
+        email:
+          type: string
+          format: email
+          minLength: 1
+          maxLength: 200
+          description: Пробелы по краям удаляются; адрес должен быть уникальным.
+        password:
+          type: string
+          format: password
+          minLength: 15
+          maxLength: 128
+          writeOnly: true
+      required:
+      - name
+      - email
+      - password
+      additionalProperties: false
+    User:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+      required:
+      - id
+      - name
+      - email
+      additionalProperties: false

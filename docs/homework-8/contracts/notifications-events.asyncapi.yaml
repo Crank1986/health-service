@@ -1,0 +1,119 @@
+asyncapi: 3.0.0
+info:
+  title: ДЗ №8 - HTTP и события для уведомлений
+  version: 1.0.0
+  description: Событийный интерфейс группы сервисов. Каждая операция указывает сервис, который её выполняет.
+defaultContentType: application/json
+channels:
+  orderResults:
+    address: orders.results
+    messages:
+      OrderPaid:
+        $ref: '#/components/messages/OrderPaid'
+      OrderRejected:
+        $ref: '#/components/messages/OrderRejected'
+operations:
+  notificationsReceiveOrderResults:
+    action: receive
+    channel:
+      $ref: '#/channels/orderResults'
+    summary: 'Сервис notifications: receiveOrderResults'
+  ordersSendOrderResults:
+    action: send
+    channel:
+      $ref: '#/channels/orderResults'
+    summary: 'Сервис orders: sendOrderResults'
+components:
+  messages:
+    OrderPaid:
+      name: OrderPaid
+      payload:
+        $ref: '#/components/schemas/OrderPaid'
+    OrderRejected:
+      name: OrderRejected
+      payload:
+        $ref: '#/components/schemas/OrderRejected'
+  schemas:
+    OrderPaid:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum:
+          - OrderPaid
+        event_version:
+          type: integer
+          enum:
+          - 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: 'Время факта в UTC, пример: 2026-11-25T10:00:00Z.'
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        price:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+      - event_id
+      - event_type
+      - event_version
+      - occurred_at
+      - order_id
+      - user_id
+      - price
+      additionalProperties: false
+    OrderRejected:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum:
+          - OrderRejected
+        event_version:
+          type: integer
+          enum:
+          - 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: 'Время факта в UTC, пример: 2026-11-25T10:00:00Z.'
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        price:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          enum:
+          - insufficient_funds
+      required:
+      - event_id
+      - event_type
+      - event_version
+      - occurred_at
+      - order_id
+      - user_id
+      - price
+      - reason
+      additionalProperties: false

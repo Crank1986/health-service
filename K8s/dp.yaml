@@ -23,7 +23,8 @@ spec:
     spec:
       containers:
       - name: health-app
-        image: artemprotchenko/myapp:auth-owner-v1
+        image: otus-hw8-users:local
+        imagePullPolicy: Never
         envFrom:
           - configMapRef:
               name: users-app-config
@@ -43,6 +44,23 @@ spec:
               secretKeyRef:
                 name: jwt-signing
                 key: JWT_SIGNING_KEY
+          - name: RABBITMQ_USER
+            valueFrom:
+              secretKeyRef:
+                name: hw8-rabbitmq-credentials
+                key: RABBITMQ_DEFAULT_USER
+          - name: RABBITMQ_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: hw8-rabbitmq-credentials
+                key: RABBITMQ_DEFAULT_PASS
+          - name: RABBITMQ_URL
+            value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@rabbitmq:5672/%2F"
+          - name: NOTIFICATIONS_SERVICE_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: hw8-notifications-service-token
+                key: NOTIFICATIONS_SERVICE_TOKEN
         ports:
         - containerPort: 8000
         livenessProbe:

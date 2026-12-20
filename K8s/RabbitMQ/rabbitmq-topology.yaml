@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rabbitmq-topology
+  namespace: hs
+data:
+  definitions.json: |
+    {
+      "vhosts": [{"name": "/"}],
+      "exchanges": [
+        {
+          "name": "otus.events",
+          "vhost": "/",
+          "type": "direct",
+          "durable": true,
+          "auto_delete": false,
+          "internal": false,
+          "arguments": {}
+        }
+      ],
+      "queues": [
+        {"name": "billing.users.registered", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {}},
+        {"name": "billing.orders.created", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {}},
+        {"name": "orders.payments.results", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {}},
+        {"name": "notification.payments.results", "vhost": "/", "durable": true, "auto_delete": false, "arguments": {}}
+      ],
+      "bindings": [
+        {"source": "otus.events", "vhost": "/", "destination": "billing.users.registered", "destination_type": "queue", "routing_key": "users.registered", "arguments": {}},
+        {"source": "otus.events", "vhost": "/", "destination": "billing.orders.created", "destination_type": "queue", "routing_key": "orders.created", "arguments": {}},
+        {"source": "otus.events", "vhost": "/", "destination": "orders.payments.results", "destination_type": "queue", "routing_key": "payments.results", "arguments": {}},
+        {"source": "otus.events", "vhost": "/", "destination": "notification.payments.results", "destination_type": "queue", "routing_key": "payments.results", "arguments": {}}
+      ]
+    }

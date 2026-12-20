@@ -1,0 +1,230 @@
+asyncapi: 3.0.0
+info:
+  title: ДЗ №8 - Event Collaboration
+  version: 1.0.0
+  description: Событийный интерфейс группы сервисов. Каждая операция указывает сервис, который её выполняет.
+defaultContentType: application/json
+channels:
+  userRegistered:
+    address: users.registered
+    messages:
+      UserRegistered:
+        $ref: '#/components/messages/UserRegistered'
+  orderCreated:
+    address: orders.created
+    messages:
+      OrderCreated:
+        $ref: '#/components/messages/OrderCreated'
+  paymentResults:
+    address: payments.results
+    messages:
+      PaymentSucceeded:
+        $ref: '#/components/messages/PaymentSucceeded'
+      PaymentFailed:
+        $ref: '#/components/messages/PaymentFailed'
+operations:
+  billingReceiveUserRegistered:
+    action: receive
+    channel:
+      $ref: '#/channels/userRegistered'
+    summary: 'Сервис billing: receiveUserRegistered'
+  billingReceiveOrderCreated:
+    action: receive
+    channel:
+      $ref: '#/channels/orderCreated'
+    summary: 'Сервис billing: receiveOrderCreated'
+  billingSendPaymentResults:
+    action: send
+    channel:
+      $ref: '#/channels/paymentResults'
+    summary: 'Сервис billing: sendPaymentResults'
+  notificationsReceivePaymentResults:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentResults'
+    summary: 'Сервис notifications: receivePaymentResults'
+  ordersSendOrderCreated:
+    action: send
+    channel:
+      $ref: '#/channels/orderCreated'
+    summary: 'Сервис orders: sendOrderCreated'
+  ordersReceivePaymentResults:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentResults'
+    summary: 'Сервис orders: receivePaymentResults'
+  usersSendUserRegistered:
+    action: send
+    channel:
+      $ref: '#/channels/userRegistered'
+    summary: 'Сервис users: sendUserRegistered'
+components:
+  messages:
+    UserRegistered:
+      name: UserRegistered
+      payload:
+        $ref: '#/components/schemas/UserRegistered'
+    OrderCreated:
+      name: OrderCreated
+      payload:
+        $ref: '#/components/schemas/OrderCreated'
+    PaymentSucceeded:
+      name: PaymentSucceeded
+      payload:
+        $ref: '#/components/schemas/PaymentSucceeded'
+    PaymentFailed:
+      name: PaymentFailed
+      payload:
+        $ref: '#/components/schemas/PaymentFailed'
+  schemas:
+    OrderCreated:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum:
+          - OrderCreated
+        event_version:
+          type: integer
+          enum:
+          - 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: 'Время факта в UTC, пример: 2026-11-25T10:00:00Z.'
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        price:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+      - event_id
+      - event_type
+      - event_version
+      - occurred_at
+      - order_id
+      - user_id
+      - price
+      additionalProperties: false
+    PaymentFailed:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum:
+          - PaymentFailed
+        event_version:
+          type: integer
+          enum:
+          - 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: 'Время факта в UTC, пример: 2026-11-25T10:00:00Z.'
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+        reason:
+          type: string
+          enum:
+          - insufficient_funds
+      required:
+      - event_id
+      - event_type
+      - event_version
+      - occurred_at
+      - order_id
+      - user_id
+      - amount
+      - reason
+      additionalProperties: false
+    PaymentSucceeded:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum:
+          - PaymentSucceeded
+        event_version:
+          type: integer
+          enum:
+          - 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: 'Время факта в UTC, пример: 2026-11-25T10:00:00Z.'
+        order_id:
+          type: integer
+          format: int64
+          minimum: 1
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+      - event_id
+      - event_type
+      - event_version
+      - occurred_at
+      - order_id
+      - user_id
+      - amount
+      additionalProperties: false
+    UserRegistered:
+      type: object
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum:
+          - UserRegistered
+        event_version:
+          type: integer
+          enum:
+          - 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: 'Время факта в UTC, пример: 2026-11-25T10:00:00Z.'
+        user_id:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+      - event_id
+      - event_type
+      - event_version
+      - occurred_at
+      - user_id
+      additionalProperties: false
