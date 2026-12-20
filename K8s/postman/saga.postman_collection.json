@@ -1,0 +1,937 @@
+{
+  "info": {
+    "name": "OTUS ДЗ №9 - Сага заказа",
+    "description": "Сквозная проверка саги. Перед прогоном нужны 10 единиц товара 101, нулевой остаток товара 102 и свободные слоты 1001 и 1002.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://arch.homework",
+      "type": "string"
+    }
+  ],
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Формат логов Newman повторяет формат коллекции ДЗ №7.",
+          "function displayBody(text) {",
+          "    if (!text) {",
+          "        return \"(пусто)\";",
+          "    }",
+          "    try {",
+          "        return JSON.stringify(JSON.parse(text), function (key, value) {",
+          "            if ([\"password\", \"password_hash\", \"access_token\", \"authorization\"].includes(key.toLowerCase())) {",
+          "                return \"<hidden>\";",
+          "            }",
+          "            return value;",
+          "        }, 2);",
+          "    } catch (error) {",
+          "        // На ошибках приложение и Ingress могут вернуть обычный текст.",
+          "        const secrets = [\"userPassword\", \"accessToken\"].map(function (key) {",
+          "            return pm.collectionVariables.get(key);",
+          "        }).filter(Boolean);",
+          "        return secrets.reduce(function (body, secret) {",
+          "            return body.split(secret).join(\"<hidden>\");",
+          "        }, text);",
+          "    }",
+          "}",
+          "",
+          "const url = pm.variables.replaceIn(pm.request.url.toString());",
+          "const body = pm.request.body && pm.request.body.raw",
+          "    ? pm.variables.replaceIn(pm.request.body.raw)",
+          "    : \"\";",
+          "",
+          "console.log(\"REQUEST:\", pm.request.method, url);",
+          "console.log(\"REQUEST BODY:\", displayBody(body));",
+          "console.log(\"RESPONSE STATUS:\", pm.response.code);",
+          "console.log(\"RESPONSE BODY:\", displayBody(pm.response.text()));"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "01 - Регистрация пользователя",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const runId = pm.variables.replaceIn(\"{{$guid}}\");",
+              "pm.collectionVariables.set(\"userEmail\", \"otus-hw8-\" + runId + \"@example.com\");",
+              "pm.collectionVariables.set(\"userPassword\", \"Password-\" + pm.variables.replaceIn(\"{{$guid}}\"));",
+              "",
+              "// Начинаем прогон с новым пользователем и сбрасываем результаты прошлого прогона.",
+              "[\"userId\", \"accessToken\", \"paidOrderId\", \"rejectedOrderId\", \"pollDeadline\"].forEach(function (key) {",
+              "    pm.collectionVariables.unset(key);",
+              "});"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Регистрация возвращает 201 и данные нового пользователя\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(201);",
+              "        const user = pm.response.json();",
+              "        pm.expect(Number.isInteger(user.id), \"ID должен быть целым числом\").to.eql(true);",
+              "        pm.expect(user.id, \"ID должен быть положительным\").to.be.above(0);",
+              "        pm.expect(user.name, \"Имя\").to.eql(\"OTUS HW8\");",
+              "        pm.expect(user.email, \"Email\").to.eql(pm.collectionVariables.get(\"userEmail\"));",
+              "        pm.expect(user).to.not.have.property(\"password\");",
+              "        pm.expect(user).to.not.have.property(\"password_hash\");",
+              "        pm.collectionVariables.set(\"userId\", user.id);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"OTUS HW8\",\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/users/register",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "users",
+            "register"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "02 - Вход",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Вход возвращает 200 и JWT\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const credentials = pm.response.json();",
+              "        pm.expect(credentials.token_type, \"Схема авторизации\").to.eql(\"Bearer\");",
+              "        pm.expect(typeof credentials.access_token, \"Тип JWT\").to.eql(\"string\");",
+              "        pm.expect(credentials.access_token.split(\".\").length, \"JWT состоит из трёх частей\").to.eql(3);",
+              "        pm.collectionVariables.set(\"accessToken\", credentials.access_token);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/users/login",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "users",
+            "login"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "03 - Ожидание нового счёта",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Счёт пользователя доступен с нулевым балансом или ещё создаётся\", function () {",
+              "    try {",
+              "        const account = pm.response.json();",
+              "        if (pm.response.code === 404 && account.code === \"account_not_found\") {",
+              "            const now = Date.now();",
+              "            const deadline = Number(pm.collectionVariables.get(\"pollDeadline\")) || now + 12000;",
+              "            pm.expect(now, \"Истёк срок ожидания результата\").to.be.below(deadline);",
+              "            pm.collectionVariables.set(\"pollDeadline\", deadline);",
+              "            pm.execution.setNextRequest(pm.info.requestId);",
+              "            return;",
+              "        }",
+              "        pm.collectionVariables.unset(\"pollDeadline\");",
+              "        pm.response.to.have.status(200);",
+              "        pm.expect(account.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(account.balance, \"Новый счёт\").to.eql(0);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "04 - Пополнение счёта",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Пополнение увеличивает баланс до 100000 копеек\", function () {",
+              "    try {",
+              "        pm.response.to.have.status(200);",
+              "        const account = pm.response.json();",
+              "        pm.expect(account.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));",
+              "        pm.expect(account.balance, \"Баланс в копейках\").to.eql(100000);",
+              "    } catch (error) {",
+              "        pm.execution.setNextRequest(null);",
+              "        throw error;",
+              "    }",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amount\": 100000\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}/deposits",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}",
+            "deposits"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "Успешный заказ",
+      "item": [
+        {
+          "name": "Создать заказ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"price\": 30000,\n  \"product_id\": 101,\n  \"quantity\": 1,\n  \"slot_id\": 1001\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkCreated() {",
+                  "  pm.test(\"Заказ принят и ожидает выполнения саги\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.be.a(\"number\").and.to.be.above(0);",
+                  "    pm.expect(order.status).to.eql(\"pending\");",
+                  "    pm.collectionVariables.set(\"sagaOrderId\", order.id);",
+                  "    pm.collectionVariables.set(\"sagaDeadline\", Date.now() + 25000);",
+                  "  });",
+                  "})(null);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Дождаться результата",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{sagaOrderId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkFinalOrder(expected) {",
+                  "  pm.test(\"Заказ приходит в ожидаемое итоговое состояние\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.eql(Number(pm.collectionVariables.get(\"sagaOrderId\")));",
+                  "",
+                  "    if (order.status === \"pending\") {",
+                  "      const deadline = Number(pm.collectionVariables.get(\"sagaDeadline\"));",
+                  "      pm.expect(Date.now(), \"Сага осталась в pending\").to.be.below(deadline);",
+                  "      pm.execution.setNextRequest(pm.info.requestId);",
+                  "      return;",
+                  "    }",
+                  "",
+                  "    pm.expect(order.status).to.eql(expected.status);",
+                  "    if (expected.reason) {",
+                  "      pm.expect(order.reason).to.eql(expected.reason);",
+                  "    }",
+                  "    pm.collectionVariables.unset(\"sagaDeadline\");",
+                  "  });",
+                  "})({\"status\":\"completed\",\"reason\":null});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Проверить баланс",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/accounts/{{userId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkBalance(expected) {",
+                  "  pm.test(\"Баланс совпадает с ожидаемым после саги\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().balance).to.eql(expected);",
+                  "  });",
+                  "})(70000);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Недостаточно денег",
+      "item": [
+        {
+          "name": "Создать заказ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"price\": 90000,\n  \"product_id\": 101,\n  \"quantity\": 1,\n  \"slot_id\": 1002\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkCreated() {",
+                  "  pm.test(\"Заказ принят и ожидает выполнения саги\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.be.a(\"number\").and.to.be.above(0);",
+                  "    pm.expect(order.status).to.eql(\"pending\");",
+                  "    pm.collectionVariables.set(\"sagaOrderId\", order.id);",
+                  "    pm.collectionVariables.set(\"sagaDeadline\", Date.now() + 25000);",
+                  "  });",
+                  "})(null);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Дождаться результата",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{sagaOrderId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkFinalOrder(expected) {",
+                  "  pm.test(\"Заказ приходит в ожидаемое итоговое состояние\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.eql(Number(pm.collectionVariables.get(\"sagaOrderId\")));",
+                  "",
+                  "    if (order.status === \"pending\") {",
+                  "      const deadline = Number(pm.collectionVariables.get(\"sagaDeadline\"));",
+                  "      pm.expect(Date.now(), \"Сага осталась в pending\").to.be.below(deadline);",
+                  "      pm.execution.setNextRequest(pm.info.requestId);",
+                  "      return;",
+                  "    }",
+                  "",
+                  "    pm.expect(order.status).to.eql(expected.status);",
+                  "    if (expected.reason) {",
+                  "      pm.expect(order.reason).to.eql(expected.reason);",
+                  "    }",
+                  "    pm.collectionVariables.unset(\"sagaDeadline\");",
+                  "  });",
+                  "})({\"status\":\"rejected\",\"reason\":\"insufficient_funds\"});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Проверить баланс",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/accounts/{{userId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkBalance(expected) {",
+                  "  pm.test(\"Баланс совпадает с ожидаемым после саги\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().balance).to.eql(expected);",
+                  "  });",
+                  "})(70000);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Недостаточно товара",
+      "item": [
+        {
+          "name": "Создать заказ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"price\": 30000,\n  \"product_id\": 102,\n  \"quantity\": 1,\n  \"slot_id\": 1002\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkCreated() {",
+                  "  pm.test(\"Заказ принят и ожидает выполнения саги\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.be.a(\"number\").and.to.be.above(0);",
+                  "    pm.expect(order.status).to.eql(\"pending\");",
+                  "    pm.collectionVariables.set(\"sagaOrderId\", order.id);",
+                  "    pm.collectionVariables.set(\"sagaDeadline\", Date.now() + 25000);",
+                  "  });",
+                  "})(null);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Дождаться результата",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{sagaOrderId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkFinalOrder(expected) {",
+                  "  pm.test(\"Заказ приходит в ожидаемое итоговое состояние\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.eql(Number(pm.collectionVariables.get(\"sagaOrderId\")));",
+                  "",
+                  "    if (order.status === \"pending\") {",
+                  "      const deadline = Number(pm.collectionVariables.get(\"sagaDeadline\"));",
+                  "      pm.expect(Date.now(), \"Сага осталась в pending\").to.be.below(deadline);",
+                  "      pm.execution.setNextRequest(pm.info.requestId);",
+                  "      return;",
+                  "    }",
+                  "",
+                  "    pm.expect(order.status).to.eql(expected.status);",
+                  "    if (expected.reason) {",
+                  "      pm.expect(order.reason).to.eql(expected.reason);",
+                  "    }",
+                  "    pm.collectionVariables.unset(\"sagaDeadline\");",
+                  "  });",
+                  "})({\"status\":\"rejected\",\"reason\":\"insufficient_stock\"});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Проверить баланс",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/accounts/{{userId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkBalance(expected) {",
+                  "  pm.test(\"Баланс совпадает с ожидаемым после саги\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().balance).to.eql(expected);",
+                  "  });",
+                  "})(70000);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Занят слот курьера",
+      "item": [
+        {
+          "name": "Создать заказ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"price\": 30000,\n  \"product_id\": 101,\n  \"quantity\": 1,\n  \"slot_id\": 1001\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkCreated() {",
+                  "  pm.test(\"Заказ принят и ожидает выполнения саги\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.be.a(\"number\").and.to.be.above(0);",
+                  "    pm.expect(order.status).to.eql(\"pending\");",
+                  "    pm.collectionVariables.set(\"sagaOrderId\", order.id);",
+                  "    pm.collectionVariables.set(\"sagaDeadline\", Date.now() + 25000);",
+                  "  });",
+                  "})(null);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Дождаться результата",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{sagaOrderId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkFinalOrder(expected) {",
+                  "  pm.test(\"Заказ приходит в ожидаемое итоговое состояние\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.eql(Number(pm.collectionVariables.get(\"sagaOrderId\")));",
+                  "",
+                  "    if (order.status === \"pending\") {",
+                  "      const deadline = Number(pm.collectionVariables.get(\"sagaDeadline\"));",
+                  "      pm.expect(Date.now(), \"Сага осталась в pending\").to.be.below(deadline);",
+                  "      pm.execution.setNextRequest(pm.info.requestId);",
+                  "      return;",
+                  "    }",
+                  "",
+                  "    pm.expect(order.status).to.eql(expected.status);",
+                  "    if (expected.reason) {",
+                  "      pm.expect(order.reason).to.eql(expected.reason);",
+                  "    }",
+                  "    pm.collectionVariables.unset(\"sagaDeadline\");",
+                  "  });",
+                  "})({\"status\":\"rejected\",\"reason\":\"courier_slot_unavailable\"});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Проверить баланс",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/accounts/{{userId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkBalance(expected) {",
+                  "  pm.test(\"Баланс совпадает с ожидаемым после саги\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().balance).to.eql(expected);",
+                  "  });",
+                  "})(70000);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Проверка восстановленного остатка",
+      "item": [
+        {
+          "name": "Создать заказ",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"price\": 30000,\n  \"product_id\": 101,\n  \"quantity\": 9,\n  \"slot_id\": 1002\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkCreated() {",
+                  "  pm.test(\"Заказ принят и ожидает выполнения саги\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.be.a(\"number\").and.to.be.above(0);",
+                  "    pm.expect(order.status).to.eql(\"pending\");",
+                  "    pm.collectionVariables.set(\"sagaOrderId\", order.id);",
+                  "    pm.collectionVariables.set(\"sagaDeadline\", Date.now() + 25000);",
+                  "  });",
+                  "})(null);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Дождаться результата",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/orders/{{sagaOrderId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkFinalOrder(expected) {",
+                  "  pm.test(\"Заказ приходит в ожидаемое итоговое состояние\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    const order = pm.response.json();",
+                  "    pm.expect(order.id).to.eql(Number(pm.collectionVariables.get(\"sagaOrderId\")));",
+                  "",
+                  "    if (order.status === \"pending\") {",
+                  "      const deadline = Number(pm.collectionVariables.get(\"sagaDeadline\"));",
+                  "      pm.expect(Date.now(), \"Сага осталась в pending\").to.be.below(deadline);",
+                  "      pm.execution.setNextRequest(pm.info.requestId);",
+                  "      return;",
+                  "    }",
+                  "",
+                  "    pm.expect(order.status).to.eql(expected.status);",
+                  "    if (expected.reason) {",
+                  "      pm.expect(order.reason).to.eql(expected.reason);",
+                  "    }",
+                  "    pm.collectionVariables.unset(\"sagaDeadline\");",
+                  "  });",
+                  "})({\"status\":\"completed\",\"reason\":null});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Проверить баланс",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{baseUrl}}/accounts/{{userId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "(function checkBalance(expected) {",
+                  "  pm.test(\"Баланс совпадает с ожидаемым после саги\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().balance).to.eql(expected);",
+                  "  });",
+                  "})(40000);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

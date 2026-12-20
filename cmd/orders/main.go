@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -67,38 +68,78 @@ func requireOrderUser(signingKey []byte, next func(http.ResponseWriter, *http.Re
 	}
 }
 
-func createOrderInDB(ctx context.Context, pool *pgxpool.Pool, userID, price int64) (order, error) {
-	const query = `
-		INSERT INTO orders (user_id, price)
-		VALUES ($1, $2)
-		RETURNING id, user_id, price, status, created_event_id::text, created_at
-	`
+func createOrderInDB(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	userID int64,
+	input createOrderInput,
+) (order, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return order{}, fmt.Errorf("начать создание заказа: %w", err)
+	}
+	defer tx.Rollback(ctx)
 
 	var created order
-	row := pool.QueryRow(ctx, query, userID, price)
-
-	// Scan записывает колонки RETURNING в поля структуры в том же порядке
-	err := row.Scan(
-		&created.ID,
-		&created.UserID,
-		&created.Price,
-		&created.Status,
-		&created.CreatedEventID,
-		&created.CreatedAt,
+	err = tx.QueryRow(ctx, `
+		INSERT INTO orders (user_id, price)
+		VALUES ($1, $2)
+		RETURNING id, user_id, price, status
+	`, userID, input.Price).Scan(
+		&created.ID, &created.UserID, &created.Price, &created.Status,
 	)
-
 	if err != nil {
-		return order{}, fmt.Errorf("не удалось создать заказ: %w", err)
+		return order{}, fmt.Errorf("создать заказ: %w", err)
 	}
 
+	data := sagaOrderData{
+		orderID:   created.ID,
+		userID:    created.UserID,
+		price:     created.Price,
+		productID: input.ProductID,
+		quantity:  input.Quantity,
+		slotID:    input.SlotID,
+	}
+	commandID, err := enqueueSagaCommand(ctx, tx, data, sagaAwaitingPayment)
+	if err != nil {
+		return order{}, err
+	}
+
+	_, err = tx.Exec(ctx, `
+		INSERT INTO order_sagas (
+			order_id, product_id, quantity, slot_id, phase, expected_command_id
+		)
+		VALUES($1, $2, $3, $4, $5, $6::text::uuid)
+	`, created.ID, input.ProductID, input.Quantity, input.SlotID,
+		string(sagaAwaitingPayment), commandID)
+	if err != nil {
+		return order{}, fmt.Errorf("сохранить начальное состояние саги: %w", err)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return order{}, fmt.Errorf("зафиксировать создание заказа: %w", err)
+	}
 	return created, nil
 }
 
 func getOrderInDB(ctx context.Context, pool *pgxpool.Pool, orderID int64) (order, error) {
 	const query = `
-		SELECT id, user_id, price, status, COALESCE(reason, '')
-		FROM orders
-		WHERE id = $1
+		SELECT o.id, o.user_id, o.price,
+			CASE
+				WHEN s.order_id IS NULL THEN o.status
+				WHEN s.phase = 'completed' THEN 'completed'
+				WHEN s.phase = 'rejected' THEN 'rejected'
+				ELSE 'pending'
+			END,
+			COALESCE(
+				CASE
+					WHEN s.order_id IS NULL THEN o.reason
+					WHEN s.phase = 'rejected' THEN s.decline_reason
+				END, ''
+			)
+		FROM orders AS o
+		LEFT JOIN order_sagas AS s ON s.order_id = o.id
+		WHERE o.id = $1
 	`
 
 	var found order
@@ -196,29 +237,30 @@ func applyPaymentResult(ctx context.Context, pool *pgxpool.Pool, payment events.
 	return fmt.Errorf("результат оплаты не совпадает с заказом %d или его итогом", payment.OrderID)
 }
 
-func decodeOrderPrice(body io.Reader) (int64, error) {
-	var input struct {
-		Price int64 `json:"price"`
-	}
+type createOrderInput struct {
+	Price     int64 `json:"price"`
+	ProductID int64 `json:"product_id"`
+	Quantity  int64 `json:"quantity"`
+	SlotID    int64 `json:"slot_id"`
+}
 
-	// Читаем JSON и отклоняем поля, которых нет в контракте
+func decodeCreateOrder(body io.Reader) (createOrderInput, error) {
+	var input createOrderInput
 	decoder := json.NewDecoder(body)
 	decoder.DisallowUnknownFields()
 
 	if err := decoder.Decode(&input); err != nil {
-		return 0, fmt.Errorf("не удалось прочитать цену заказа: %w", err)
+		return createOrderInput{}, fmt.Errorf("прочитать параметры заказа: %w", err)
 	}
-
-	// После первого JSON-объекта ожидаем конец тела запроса
-	if decoder.Decode(new(any)) != io.EOF {
-		return 0, fmt.Errorf("Ожидается один JSON-объект")
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return createOrderInput{}, fmt.Errorf("ожидается один JSON-объект")
 	}
-
-	if input.Price <= 0 {
-		return 0, fmt.Errorf("цена заказа должна быть больше ноля")
+	if input.Price <= 0 || input.ProductID <= 0 || input.Quantity <= 0 || input.SlotID <= 0 {
+		return createOrderInput{}, fmt.Errorf(
+			"price, product_id, quantity и slot_id должны быть положительными",
+		)
 	}
-
-	return input.Price, nil
+	return input, nil
 }
 
 func createOrderHandler(
@@ -226,10 +268,9 @@ func createOrderHandler(
 	r *http.Request,
 	pool *pgxpool.Pool,
 	userID int64,
-	publish func(context.Context, order) error,
 ) {
 	//ограничиваем тело запроса и читаем цену
-	price, err := decodeOrderPrice(http.MaxBytesReader(w, r.Body, 4096))
+	input, err := decodeCreateOrder(http.MaxBytesReader(w, r.Body, 4096))
 	if err != nil {
 		writeOrderJSON(w, http.StatusBadRequest, orderError{
 			Code:    "invalid_order",
@@ -242,7 +283,7 @@ func createOrderHandler(
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	created, err := createOrderInDB(ctx, pool, userID, price)
+	created, err := createOrderInDB(ctx, pool, userID, input)
 	if err != nil {
 		fmt.Println("ошибка записи заказа:", err)
 		writeOrderJSON(w, http.StatusInternalServerError, orderError{
@@ -252,15 +293,6 @@ func createOrderHandler(
 		return
 	}
 
-	// Отвечаем 201 только после подтверждения публикации
-	if err := publish(ctx, created); err != nil {
-		fmt.Printf("Заказ %d сохранён, публикация не подтверждена: %v\n", created.ID, err)
-		writeOrderJSON(w, http.StatusServiceUnavailable, orderError{
-			Code:    "publish_failed",
-			Message: "Не удалось подтвердить публикацию заказа",
-		})
-		return
-	}
 	writeOrderJSON(w, http.StatusCreated, created)
 }
 
@@ -419,14 +451,30 @@ func main() {
 		return
 	}
 
-	// Функция запоминает conn, чтобы обработчику хватило контекста и заказа
-	publish := func(ctx context.Context, created order) error {
-		return publishOrderCreated(ctx, conn, created)
-	}
+	var sagaWorkers sync.WaitGroup
+	sagaWorkers.Add(2)
+
+	go func() {
+		defer sagaWorkers.Done()
+		runSagaOutbox(runCtx, pool, conn)
+	}()
+
+	go func() {
+		defer sagaWorkers.Done()
+		if err := runSagaResults(runCtx, pool, conn); err != nil {
+			fmt.Println("обработчик результатов саги завершился:", err)
+			stop()
+		}
+	}()
+
+	defer func() {
+		stop()
+		sagaWorkers.Wait()
+	}()
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /orders", requireOrderUser(signingKey, func(w http.ResponseWriter, r *http.Request, userID int64) {
-		createOrderHandler(w, r, pool, userID, publish)
+		createOrderHandler(w, r, pool, userID)
 	},
 	))
 	mux.HandleFunc("GET /orders/{order_id}", requireOrderUser(signingKey, func(w http.ResponseWriter, r *http.Request, userID int64) {

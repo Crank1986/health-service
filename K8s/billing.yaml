@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: billing
-          image: otus-hw8-billing:local
+          image: otus-hw9-billing:local
           imagePullPolicy: Never
           ports:
             - name: http
