@@ -1,0 +1,556 @@
+{
+  "info": {
+    "_postman_id": "eaef7306-b57a-462b-882c-38f8aa674810",
+    "name": "OTUS ДЗ №10 - Идемпотентность заказа",
+    "description": "Сквозная проверка саги. Перед прогоном нужны 10 единиц товара 101, нулевой остаток товара 102 и свободные слоты 1001 и 1002.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id": "59388878",
+    "_collection_link": "https://go.postman.co/collection/59388878-eaef7306-b57a-462b-882c-38f8aa674810?source=collection_link"
+  },
+  "item": [
+    {
+      "name": "01 - Регистрация пользователя",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const runId = pm.variables.replaceIn(\"{{$guid}}\");\npm.collectionVariables.set(\"userEmail\", \"otus-hw8-\" + runId + \"@example.com\");\npm.collectionVariables.set(\"userPassword\", \"Password-\" + pm.variables.replaceIn(\"{{$guid}}\"));\n\n// Начинаем прогон с новым пользователем и сбрасываем результаты прошлого прогона.\n[\"userId\", \"accessToken\", \"paidOrderId\", \"rejectedOrderId\", \"pollDeadline\"].forEach(function (key) {\n    pm.collectionVariables.unset(key);\n});"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Регистрация возвращает 201 и данные нового пользователя\", function () {\n    try {\n        pm.response.to.have.status(201);\n        const user = pm.response.json();\n        pm.expect(Number.isInteger(user.id), \"ID должен быть целым числом\").to.eql(true);\n        pm.expect(user.id, \"ID должен быть положительным\").to.be.above(0);\n        pm.expect(user.name, \"Имя\").to.eql(\"OTUS HW8\");\n        pm.expect(user.email, \"Email\").to.eql(pm.collectionVariables.get(\"userEmail\"));\n        pm.expect(user).to.not.have.property(\"password\");\n        pm.expect(user).to.not.have.property(\"password_hash\");\n        pm.collectionVariables.set(\"userId\", user.id);\n    } catch (error) {\n        pm.execution.setNextRequest(null);\n        throw error;\n    }\n});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"OTUS HW8\",\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/users/register",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "users",
+            "register"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "02 - Вход",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Вход возвращает 200 и JWT\", function () {\n    try {\n        pm.response.to.have.status(200);\n        const credentials = pm.response.json();\n        pm.expect(credentials.token_type, \"Схема авторизации\").to.eql(\"Bearer\");\n        pm.expect(typeof credentials.access_token, \"Тип JWT\").to.eql(\"string\");\n        pm.expect(credentials.access_token.split(\".\").length, \"JWT состоит из трёх частей\").to.eql(3);\n        pm.collectionVariables.set(\"accessToken\", credentials.access_token);\n    } catch (error) {\n        pm.execution.setNextRequest(null);\n        throw error;\n    }\n});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": {
+          "type": "noauth"
+        },
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"email\": \"{{userEmail}}\",\n  \"password\": \"{{userPassword}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/users/login",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "users",
+            "login"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "03 - Ожидание нового счёта",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Счёт пользователя доступен с нулевым балансом или ещё создаётся\", function () {\n    try {\n        const account = pm.response.json();\n        if (pm.response.code === 404 && account.code === \"account_not_found\") {\n            const now = Date.now();\n            const deadline = Number(pm.collectionVariables.get(\"pollDeadline\")) || now + 12000;\n            pm.expect(now, \"Истёк срок ожидания результата\").to.be.below(deadline);\n            pm.collectionVariables.set(\"pollDeadline\", deadline);\n            pm.execution.setNextRequest(pm.info.requestId);\n            return;\n        }\n        pm.collectionVariables.unset(\"pollDeadline\");\n        pm.response.to.have.status(200);\n        pm.expect(account.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));\n        pm.expect(account.balance, \"Новый счёт\").to.eql(0);\n    } catch (error) {\n        pm.execution.setNextRequest(null);\n        throw error;\n    }\n});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "03.1 - Пополнить счёт",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Пополнение увеличивает баланс до 100000 копеек\", function () {\n    try {\n        pm.response.to.have.status(200);\n        const account = pm.response.json();\n        pm.expect(account.user_id, \"Владелец\").to.eql(Number(pm.collectionVariables.get(\"userId\")));\n        pm.expect(account.balance, \"Баланс в копейках\").to.eql(100000);\n    } catch (error) {\n        pm.execution.setNextRequest(null);\n        throw error;\n    }\n});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amount\": 100000\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}/deposits",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}",
+            "deposits"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "04 - Создать заказ с ключом",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "(function checkCreated() {\n  pm.test(\"Заказ принят и ожидает выполнения саги\", function () {\n    pm.response.to.have.status(201);\n    const order = pm.response.json();\n    pm.expect(order.id).to.be.a(\"number\").and.to.be.above(0);\n    pm.expect(order.status).to.eql(\"pending\");\n    pm.collectionVariables.set(\"sagaOrderId\", order.id);\n    pm.collectionVariables.set(\"sagaDeadline\", Date.now() + 25000);\n  });\n})(null);"
+            ]
+          }
+        },
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const key = pm.variables.replaceIn(\"{{$guid}}\");\npm.collectionVariables.set(\"idempotencyKey\", key);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotencyKey}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"price\": 30000,\n  \"product_id\": {{testProductId}},\n  \"quantity\": 1,\n  \"slot_id\": {{testSlotId}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "05 - Повторить создание заказа",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Повтор возвращает тот же ID заказа\", function () {\n    pm.response.to.have.status(201);\n    const firstOrderId = Number(pm.collectionVariables.get(\"sagaOrderId\"));\n    pm.expect(pm.response.json().id).to.eql(firstOrderId);\n});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotencyKey}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"price\": 30000,\n  \"product_id\": {{testProductId}},\n  \"quantity\": 1,\n  \"slot_id\": {{testSlotId}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "06 - Повторить c другой ценой",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Тот же ключ с другой ценой возвращает 409\", function () {\n    pm.response.to.have.status(409);\n    pm.expect(pm.response.json().code).to.eql(\"idempotency_key_conflict\");\n});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{idempotencyKey}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"price\": 30001,\n  \"product_id\": {{testProductId}},\n  \"quantity\": 1,\n  \"slot_id\": {{testSlotId}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "06.1 - Дождаться завершения первого заказа",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "(function checkFinalOrder(expected) {\n  pm.test(\"Заказ приходит в ожидаемое итоговое состояние\", function () {\n    pm.response.to.have.status(200);\n    const order = pm.response.json();\n    pm.expect(order.id).to.eql(Number(pm.collectionVariables.get(\"sagaOrderId\")));\n\n    if (order.status === \"pending\") {\n      const deadline = Number(pm.collectionVariables.get(\"sagaDeadline\"));\n      pm.expect(Date.now(), \"Сага осталась в pending\").to.be.below(deadline);\n      pm.execution.setNextRequest(pm.info.requestId);\n      return;\n    }\n\n    pm.expect(order.status).to.eql(expected.status);\n    if (expected.reason) {\n      pm.expect(order.reason).to.eql(expected.reason);\n    }\n    pm.collectionVariables.unset(\"sagaDeadline\");\n  });\n})({\"status\":\"completed\",\"reason\":null});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/orders/{{sagaOrderId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders",
+            "{{sagaOrderId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "06.2 - Проверить одно списание",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "(function checkBalance(expected) {\n  pm.test(\"Баланс совпадает с ожидаемым после саги\", function () {\n    pm.response.to.have.status(200);\n    pm.expect(pm.response.json().balance).to.eql(expected);\n  });\n})(70000);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{userId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "accounts",
+            "{{userId}}"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "07 - Создать заказ с новым ключом",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Новый ключ создаёт заказ с новым ID\", function () {\n    pm.response.to.have.status(201);\n    const firstOrderId = Number(pm.collectionVariables.get(\"sagaOrderId\"));\n    const newOrderId = pm.response.json().id;\n    pm.expect(newOrderId).to.be.a(\"number\").and.to.be.above(0);\n    pm.expect(newOrderId).to.not.eql(firstOrderId);\n});"
+            ]
+          }
+        },
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const key = pm.variables.replaceIn(\"{{$guid}}\");\npm.collectionVariables.set(\"newIdempotencyKey\", key);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{newIdempotencyKey}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"price\": 30000,\n  \"product_id\": {{testProductId}},\n  \"quantity\": 1,\n  \"slot_id\": {{testSlotId}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/orders",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "orders"
+          ]
+        }
+      },
+      "response": []
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "event": [
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Формат логов Newman повторяет формат коллекции ДЗ №7.\nfunction displayBody(text) {\n    if (!text) {\n        return \"(пусто)\";\n    }\n    try {\n        return JSON.stringify(JSON.parse(text), function (key, value) {\n            if ([\"password\", \"password_hash\", \"access_token\", \"authorization\"].includes(key.toLowerCase())) {\n                return \"<hidden>\";\n            }\n            return value;\n        }, 2);\n    } catch (error) {\n        // На ошибках приложение и Ingress могут вернуть обычный текст.\n        const secrets = [\"userPassword\", \"accessToken\"].map(function (key) {\n            return pm.collectionVariables.get(key);\n        }).filter(Boolean);\n        return secrets.reduce(function (body, secret) {\n            return body.split(secret).join(\"<hidden>\");\n        }, text);\n    }\n}\n\nconst url = pm.variables.replaceIn(pm.request.url.toString());\nconst body = pm.request.body && pm.request.body.raw\n    ? pm.variables.replaceIn(pm.request.body.raw)\n    : \"\";\n\nconsole.log(\"REQUEST:\", pm.request.method, url);\nconsole.log(\"REQUEST BODY:\", displayBody(body));\nconsole.log(\"RESPONSE STATUS:\", pm.response.code);\nconsole.log(\"RESPONSE BODY:\", displayBody(pm.response.text()));"
+        ]
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://arch.homework"
+    },
+    {
+      "key": "userEmail",
+      "value": ""
+    },
+    {
+      "key": "userPassword",
+      "value": ""
+    },
+    {
+      "key": "idempotencyKey",
+      "value": ""
+    },
+    {
+      "key": "sagaOrderId",
+      "value": ""
+    },
+    {
+      "key": "newIdempotencyKey",
+      "value": ""
+    },
+    {
+      "key": "testProductId",
+      "value": "1101"
+    },
+    {
+      "key": "testSlotId",
+      "value": "1003"
+    },
+    {
+      "key": "userId",
+      "value": ""
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "sagaDeadline",
+      "value": ""
+    }
+  ]
+}
