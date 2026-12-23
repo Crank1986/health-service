@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"health-service/internal/auth"
+	"health-service/internal/rabbitmq"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -101,9 +102,10 @@ func depositInDB(ctx context.Context, pool *pgxpool.Pool, userID, amount int64) 
 }
 
 type paymentResult struct {
-	EventID    string
-	OccurredAt time.Time
-	Paid       bool
+	EventID       string
+	OccurredAt    time.Time
+	Paid          bool
+	SourceMatches bool // Совпадает ли ID команды с сохранённым в БД
 }
 
 type paymentResultEvent struct {
@@ -141,53 +143,15 @@ func publishPaymentResult(ctx context.Context, conn *amqp.Connection, order Orde
 	if err != nil {
 		return fmt.Errorf("не удалось собрать JSON результата оплаты: %w", err)
 	}
-
-	// Открываем отдельный AMQP канал для публикации на существующем соединении
-	ch, err := conn.Channel()
-	if err != nil {
-		return fmt.Errorf("не удалось открыть канал публикации: %w", err)
-	}
-	defer ch.Close()
-
-	if err := ch.Confirm(false); err != nil {
-		return fmt.Errorf("не удалось включить подтверждения публикации: %w", err)
-	}
-
-	// Если подходящей очереди нет, RabbitMQ вернёт сообщение сюда
-	returns := ch.NotifyReturn(make(chan amqp.Return, 1))
-	confirmation, err := ch.PublishWithDeferredConfirmWithContext(
-		ctx, "otus.events", "payments.results", true, false,
-		amqp.Publishing{
-			ContentType:  "application/json",
-			DeliveryMode: amqp.Persistent,
-			Body:         body,
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("не удалось опубликовать результат оплаты: %w", err)
-	}
-
-	confirmed, err := confirmation.WaitContext(ctx)
-	if err != nil {
-		return fmt.Errorf("не удалось дождаться подтверждения публикации: %w", err)
-	}
-	if !confirmed {
-		return fmt.Errorf("RabbitMQ не подтверли публикацию результата оплаты")
-	}
-
-	select {
-	case returned, ok := <-returns:
-		if !ok {
-			return fmt.Errorf("канал возвратов RabbitMQ закрылся")
-		}
-		return fmt.Errorf("результат оплаты не попал в очередь: %s", returned.ReplyText)
-	default:
-		return nil
-	}
-
+	return rabbitmq.PublishJSON(ctx, conn, "otus.events", "payments.results", body)
 }
 
-func payOrderInDB(ctx context.Context, pool *pgxpool.Pool, event OrderCreated) (paymentResult, error) {
+func payOrderInDB(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	orderID, userID, amount int64,
+	sourceID string,
+) (paymentResult, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return paymentResult{}, fmt.Errorf("не удалось начать транзакцию оплаты: %w", err)
@@ -200,13 +164,13 @@ func payOrderInDB(ctx context.Context, pool *pgxpool.Pool, event OrderCreated) (
 	// Блокируем строку счёта до конца тразнакции, чтобы параллельная оплата была в ожидании
 	err = tx.QueryRow(ctx, `
 		SELECT balance FROM accounts WHERE user_id = $1 FOR UPDATE
-	`, event.UserID).Scan(&balance)
+	`, userID).Scan(&balance)
 	if err != nil {
 		return paymentResult{}, fmt.Errorf("не удалось прочитать счёт для оплаты: %w", err)
 	}
 
 	// Денег хватает, если баланс равен цене или больше неё.
-	paid := balance >= event.Price
+	paid := balance >= amount
 
 	// На повторе сохраняем прежнюю запись, включая ID события результата
 	insert, err := tx.Exec(ctx, `
@@ -215,7 +179,14 @@ func payOrderInDB(ctx context.Context, pool *pgxpool.Pool, event OrderCreated) (
 			)
 			VALUES ($1, $2, $3, $4, $5::text::uuid, gen_random_uuid(), CURRENT_TIMESTAMP)
 			ON CONFLICT (order_id) DO NOTHING
-	`, event.OrderID, event.UserID, event.Price, paid, event.EventID)
+	`, orderID, userID, amount, paid, sourceID)
+	if isUniqueViolation(err, "payment_attempts_source_event_id_key") {
+		return paymentResult{}, fmt.Errorf(
+			"%w: command_id оплаты уже использован для другого заказа",
+			errInvalidSagaCommand,
+		)
+	}
+
 	if err != nil {
 		return paymentResult{}, fmt.Errorf("не удалось сохранить попытку оплаты: %w", err)
 	}
@@ -224,7 +195,7 @@ func payOrderInDB(ctx context.Context, pool *pgxpool.Pool, event OrderCreated) (
 		// Только новая успешная попытка меняет баланс
 		_, err = tx.Exec(ctx, `
 			UPDATE accounts SET balance = balance - $2 WHERE user_id = $1
-		`, event.UserID, event.Price)
+		`, userID, amount)
 		if err != nil {
 			return paymentResult{}, fmt.Errorf("не удалось списать деньге: %w", err)
 		}
@@ -234,19 +205,140 @@ func payOrderInDB(ctx context.Context, pool *pgxpool.Pool, event OrderCreated) (
 	var result paymentResult
 	var savedUserID, savedAmount int64
 	err = tx.QueryRow(ctx, `
-		SELECT user_id, amount, result_event_id::text, result_occurred_at, paid
+		SELECT user_id, amount, result_event_id::text, result_occurred_at, paid,
+			source_event_id = $2::text::uuid
 		FROM payment_attempts WHERE order_id = $1
-	`, event.OrderID).Scan(&savedUserID, &savedAmount, &result.EventID, &result.OccurredAt, &result.Paid)
+	`, orderID, sourceID).Scan(
+		&savedUserID, &savedAmount, &result.EventID, &result.OccurredAt,
+		&result.Paid, &result.SourceMatches,
+	)
 	if err != nil {
 		return paymentResult{}, fmt.Errorf("не удалось прочитать результат оплаты: %w", err)
 	}
-	if savedUserID != event.UserID || savedAmount != event.Price {
-		return paymentResult{}, fmt.Errorf("параметры оплаты заказа %d изменились", event.OrderID)
+	if savedUserID != userID || savedAmount != amount {
+		return paymentResult{}, fmt.Errorf(
+			"%w: параметры оплаты заказа %d изменились",
+			errInvalidSagaCommand, orderID,
+		)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return paymentResult{}, fmt.Errorf("не удалось зафиксировать оплату: %w", err)
 	}
 	return result, nil
+}
+
+func isUniqueViolation(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) &&
+		pgErr.Code == "23505" &&
+		pgErr.ConstraintName == constraint
+}
+
+// refundPaymentInDB возвращает деньги за ранее оплаченный заказ
+// Повторная доставка той же команды не изменяет баланс повторно
+func refundPaymentInDB(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	orderID int64,
+	commandID string,
+) error {
+	// Начинаем локальную транзакцию возврата
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("не удалось начать транзакцию возврата: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var userID int64
+
+	// Находим владельца оплаченного заказа и блокируем его счёт
+	// Соблюдаем тот же порядок блокировок, что и при списании
+	err = tx.QueryRow(ctx, `
+		SELECT p.user_id
+		FROM payment_attempts AS p
+		JOIN accounts AS a ON a.user_id = p.user_id
+		WHERE p.order_id = $1
+			AND p.paid = true
+			AND p.source_event_id <> $2::text::uuid
+		FOR UPDATE OF a
+	`, orderID, commandID).Scan(&userID)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf(
+			"%w: отсутствует подходяща оплата заказа %d",
+			errInvalidSagaCommand, orderID,
+		)
+	}
+	if err != nil {
+		return fmt.Errorf("не удалось найти оплату: %w", err)
+	}
+
+	var amount int64
+
+	// Записываем ID возврата, если деньги ещё не возвращались
+	// RETURNING отдаёт фактически списанную сумму
+	err = tx.QueryRow(ctx, `
+		UPDATE payment_attempts
+		SET refund_command_id = $2::text::uuid
+		WHERE order_id = $1
+			AND paid = true
+			AND refund_command_id IS NULL
+		RETURNING amount
+	`, orderID, commandID).Scan(&amount)
+
+	if isUniqueViolation(err, "payment_attempts_refund_command_id_key") {
+		return fmt.Errorf(
+			"%w: command_id возврата уже использован для другого заказа",
+			errInvalidSagaCommand,
+		)
+	}
+
+	// Возврат уже выполнялся. Проверяем, та ли это команда
+	if errors.Is(err, pgx.ErrNoRows) {
+		var sameCommand bool
+
+		err = tx.QueryRow(ctx, `
+			SELECT refund_command_id IS NOT DISTINCT FROM $2::text::uuid
+			FROM payment_attempts
+			WHERE order_id = $1
+		`, orderID, commandID).Scan(&sameCommand)
+
+		if err != nil {
+			return fmt.Errorf("не удалось проверить возврат: %w ", err)
+		}
+
+		if !sameCommand {
+			return fmt.Errorf(
+				"%w: заказ %d уже возвращён другой командой",
+				errInvalidSagaCommand, orderID,
+			)
+		}
+
+		// Это повторная доставка уже выполненной команды
+		// Баланс повторно увеличивать не требуется
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("не удалось зарегистрировать возврат: %w", err)
+	}
+
+	// Возвращаем на счёт сумму первоначального списания
+	_, err = tx.Exec(ctx, `
+		UPDATE accounts
+		SET balance = balance + $2
+		WHERE user_id = $1
+	`, userID, amount)
+
+	if err != nil {
+		return fmt.Errorf("не удалось вернуть деньги на счёт: %w", err)
+	}
+
+	// Фиксируем возврат денег и идентификатор операции вместе
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("не удалось зафиксировать возврат: %w", err)
+	}
+	return nil
 }
 
 type accountResponse struct {
@@ -462,7 +554,7 @@ func handleOrderCreated(ctx context.Context, pool *pgxpool.Pool, conn *amqp.Conn
 	}
 
 	// Результат возвращается после фиксации транзакции
-	result, err := payOrderInDB(ctx, pool, order)
+	result, err := payOrderInDB(ctx, pool, order.OrderID, order.UserID, order.Price, order.EventID)
 	if err != nil {
 		return err
 	}
@@ -571,6 +663,21 @@ func main() {
 		fmt.Println("Не удалось подписаться на очередь заказов:", err)
 		return
 	}
+
+	sagaDone := make(chan struct{})
+	go func() {
+		defer close(sagaDone)
+		if err := runBillingSaga(runCtx, pool, conn); err != nil {
+			fmt.Println("Обработчик саги завершился:", err)
+			stop()
+		}
+	}()
+
+	// Дожидаемся обработчика до закрытия пула БД и соединения с RabbitMQ
+	defer func() {
+		stop()
+		<-sagaDone
+	}()
 
 	fmt.Println("Биллинг ждёт событий")
 

@@ -1,0 +1,79 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: warehouse
+  namespace: hs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: warehouse
+  template:
+    metadata:
+      labels:
+        app: warehouse
+    spec:
+      containers:
+        - name: warehouse
+          image: otus-hw9-warehouse:local
+          imagePullPolicy: Never
+          env:
+            - name: WAREHOUSE_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw9-warehouse-db-credentials
+                  key: CUSTOM_PASSWORD
+            - name: RABBITMQ_USER
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-rabbitmq-credentials
+                  key: RABBITMQ_DEFAULT_USER
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-rabbitmq-credentials
+                  key: RABBITMQ_DEFAULT_PASS
+            - name: WAREHOUSE_DATABASE_URL
+              value: "postgres://warehouse_app:$(WAREHOUSE_DB_PASSWORD)@warehouse-db-postgres:5432/warehouse_db?sslmode=disable"
+            - name: RABBITMQ_URL
+              value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@rabbitmq:5672/%2F"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: courier
+  namespace: hs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: courier
+  template:
+    metadata:
+      labels:
+        app: courier
+    spec:
+      containers:
+        - name: courier
+          image: otus-hw9-courier:local
+          imagePullPolicy: Never
+          env:
+            - name: COURIER_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw9-courier-db-credentials
+                  key: CUSTOM_PASSWORD
+            - name: RABBITMQ_USER
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-rabbitmq-credentials
+                  key: RABBITMQ_DEFAULT_USER
+            - name: RABBITMQ_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-rabbitmq-credentials
+                  key: RABBITMQ_DEFAULT_PASS
+            - name: COURIER_DATABASE_URL
+              value: "postgres://courier_app:$(COURIER_DB_PASSWORD)@courier-db-postgres:5432/courier_db?sslmode=disable"
+            - name: RABBITMQ_URL
+              value: "amqp://$(RABBITMQ_USER):$(RABBITMQ_PASSWORD)@rabbitmq:5672/%2F"

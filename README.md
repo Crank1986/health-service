@@ -2,6 +2,8 @@
 
 HTTP-сервис на Go: регистрация, вход с JWT и CRUD профилей с хранением в PostgreSQL. Приложение разворачивается в Kubernetes, PostgreSQL устанавливается через Helm, схема создаётся и изменяется отдельными Job.
 
+Задание №9 - [распределённая транзакция Saga, установка и проверка](docs/homework-9/submission.md). Подтверждённый прогон Newman: 53 запроса, 53 проверки, 0 ошибок.
+
 Задание №8 - Stream Processing. [Три варианта взаимодействия и контракты OpenAPI/AsyncAPI](docs/homework-8/architecture.md), [диаграмма реализованного Event Collaboration](docs/homework-8/diagrams/event-collaboration.png), [установка и проверка](#задание-8-установка-и-проверка).
 
 Для предпросмотра диаграмм установите расширение [PlantUML для VS Code](https://marketplace.visualstudio.com/items?itemName=jebbs.plantuml), откройте файл `.puml` из [каталога диаграмм](docs/homework-8/diagrams/) и нажмите `Option+D` на macOS или `Alt+D` на Windows и Linux.

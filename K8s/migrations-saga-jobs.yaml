@@ -1,0 +1,159 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: billing-migration-003
+  namespace: hs
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: postgres:18.6
+          command: ["psql"]
+          args:
+            - "--no-password"
+            - "--set=ON_ERROR_STOP=1"
+            - "--single-transaction"
+            - "--file=/migrations/003_add_refund_command_id.sql"
+          env:
+            - name: PGHOST
+              value: billing-db-postgres
+            - name: PGDATABASE
+              value: billing_db
+            - name: PGUSER
+              value: billing
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-billing-db-credentials
+                  key: CUSTOM_PASSWORD
+          volumeMounts:
+            - name: migration-sql
+              mountPath: /migrations
+              readOnly: true
+      volumes:
+        - name: migration-sql
+          configMap:
+            name: hw9-billing-migrations
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: orders-migration-002
+  namespace: hs
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: postgres:18.6
+          command: ["psql"]
+          args:
+            - "--no-password"
+            - "--set=ON_ERROR_STOP=1"
+            - "--single-transaction"
+            - "--file=/migrations/002_create_order_saga.sql"
+          env:
+            - name: PGHOST
+              value: orders-db-postgres
+            - name: PGDATABASE
+              value: orders_db
+            - name: PGUSER
+              value: orders_app
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-orders-db-credentials
+                  key: CUSTOM_PASSWORD
+          volumeMounts:
+            - name: migration-sql
+              mountPath: /migrations
+              readOnly: true
+      volumes:
+        - name: migration-sql
+          configMap:
+            name: hw9-orders-migrations
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: warehouse-migration-001
+  namespace: hs
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: postgres:18.6
+          command: ["psql"]
+          args:
+            - "--no-password"
+            - "--set=ON_ERROR_STOP=1"
+            - "--single-transaction"
+            - "--file=/migrations/001_create_warehouse.sql"
+          env:
+            - name: PGHOST
+              value: warehouse-db-postgres
+            - name: PGDATABASE
+              value: warehouse_db
+            - name: PGUSER
+              value: warehouse_app
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw9-warehouse-db-credentials
+                  key: CUSTOM_PASSWORD
+          volumeMounts:
+            - name: migration-sql
+              mountPath: /migrations
+              readOnly: true
+      volumes:
+        - name: migration-sql
+          configMap:
+            name: hw9-warehouse-migrations
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: courier-migration-001
+  namespace: hs
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: postgres:18.6
+          command: ["psql"]
+          args:
+            - "--no-password"
+            - "--set=ON_ERROR_STOP=1"
+            - "--single-transaction"
+            - "--file=/migrations/001_create_courier.sql"
+          env:
+            - name: PGHOST
+              value: courier-db-postgres
+            - name: PGDATABASE
+              value: courier_db
+            - name: PGUSER
+              value: courier_app
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw9-courier-db-credentials
+                  key: CUSTOM_PASSWORD
+          volumeMounts:
+            - name: migration-sql
+              mountPath: /migrations
+              readOnly: true
+      volumes:
+        - name: migration-sql
+          configMap:
+            name: hw9-courier-migrations
