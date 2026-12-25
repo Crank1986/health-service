@@ -39,6 +39,8 @@ type orderError struct {
 	Message string `json:"message"`
 }
 
+var errIdempotencyKeyConflict = errors.New("ключ идемпотентности уже использован с другими параметрами")
+
 func writeOrderJSON(w http.ResponseWriter, status int, body any) {
 	// Заголовок задаём до отправки HTTP-статуса
 	w.Header().Set("Content-Type", "application/json")
@@ -73,6 +75,7 @@ func createOrderInDB(
 	pool *pgxpool.Pool,
 	userID int64,
 	input createOrderInput,
+	idempotencyKey string,
 ) (order, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -82,12 +85,44 @@ func createOrderInDB(
 
 	var created order
 	err = tx.QueryRow(ctx, `
-		INSERT INTO orders (user_id, price)
-		VALUES ($1, $2)
+		INSERT INTO orders (user_id, price, idempotency_key)
+		VALUES ($1, $2, NULLIF($3, ''))
+		ON CONFLICT ON CONSTRAINT idempotency_key_user_id_key DO NOTHING
 		RETURNING id, user_id, price, status
-	`, userID, input.Price).Scan(
+	`, userID, input.Price, idempotencyKey).Scan(
 		&created.ID, &created.UserID, &created.Price, &created.Status,
 	)
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		var existingID int64
+		var savedInput createOrderInput
+
+		err = tx.QueryRow(ctx, `
+			SELECT o.id, o.price, s.product_id, s.quantity, s.slot_id
+			FROM orders AS o
+			JOIN order_sagas AS s ON o.id = s.order_id
+			WHERE o.user_id = $1
+			AND o.idempotency_key = $2
+		`, userID, idempotencyKey).Scan(
+			&existingID, &savedInput.Price, &savedInput.ProductID,
+			&savedInput.Quantity, &savedInput.SlotID,
+		)
+		if err != nil {
+			return order{}, fmt.Errorf("прочитать заказ по ключу идемпотентности: %w", err)
+		}
+
+		if savedInput != input {
+			return order{}, errIdempotencyKeyConflict
+		}
+
+		return order{
+			ID:     existingID,
+			UserID: userID,
+			Price:  savedInput.Price,
+			Status: "pending",
+		}, nil
+	}
+
 	if err != nil {
 		return order{}, fmt.Errorf("создать заказ: %w", err)
 	}
@@ -283,7 +318,18 @@ func createOrderHandler(
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	created, err := createOrderInDB(ctx, pool, userID, input)
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+
+	created, err := createOrderInDB(ctx, pool, userID, input, idempotencyKey)
+
+	if errors.Is(err, errIdempotencyKeyConflict) {
+		writeOrderJSON(w, http.StatusConflict, orderError{
+			Code:    "idempotency_key_conflict",
+			Message: errIdempotencyKeyConflict.Error(),
+		})
+		return
+	}
+
 	if err != nil {
 		fmt.Println("ошибка записи заказа:", err)
 		writeOrderJSON(w, http.StatusInternalServerError, orderError{
