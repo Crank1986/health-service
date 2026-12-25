@@ -1,0 +1,39 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: orders-migration-003
+  namespace: hs
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: postgres:18.6
+          command: ["psql"]
+          args:
+            - "--no-password"
+            - "--set=ON_ERROR_STOP=1"
+            - "--single-transaction"
+            - "--file=/migrations/003_add_idempotency_key.sql"
+          env:
+            - name: PGHOST
+              value: orders-db-postgres
+            - name: PGDATABASE
+              value: orders_db
+            - name: PGUSER
+              value: orders_app
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: hw8-orders-db-credentials
+                  key: CUSTOM_PASSWORD
+          volumeMounts:
+            - name: migration-sql
+              mountPath: /migrations
+              readOnly: true
+      volumes:
+        - name: migration-sql
+          configMap:
+            name: hw10-orders-migrations

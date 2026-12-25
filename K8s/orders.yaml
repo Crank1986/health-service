@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: orders
-          image: otus-hw9-orders:local
+          image: otus-hw10-orders:local
           imagePullPolicy: Never
           ports:
             - name: http
